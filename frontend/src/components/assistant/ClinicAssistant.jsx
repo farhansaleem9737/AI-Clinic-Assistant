@@ -9,7 +9,7 @@ import {
   streamAssistantMessage,
   uploadAssistantDocuments,
 } from "../../services/aiService";
-import { checkFiles, describeFailure } from "../../utils/assistant";
+import { checkFiles, describeFailure, logFailure } from "../../utils/assistant";
 import { lazyPage } from "../../routes/lazyPage";
 import ErrorBoundary from "../ErrorBoundary";
 import AssistantLauncher from "./AssistantLauncher";
@@ -209,15 +209,18 @@ export default function ClinicAssistant() {
       }
       // The message stays where it was, with what had arrived of the answer
       // (marked as interrupted) and a short explanation with Try again.
+      const described = describeFailure(err);
+      logFailure(err, described);
       setMessages((list) =>
         list.flatMap((m) => {
-          if (m.id === optimistic.id) return [{ ...m, pending: false, failed: true }];
+          // D137: "received" = the server got it but no answer was saved; otherwise it never arrived.
+          if (m.id === optimistic.id) return [{ ...m, pending: false, failed: true, received: described.received }];
           if (m.id === STREAM_ID) return m.content ? [{ ...m, id: PARTIAL_ID, streaming: false, incomplete: true }] : [];
           return [m];
         })
       );
       setFailure({
-        ...describeFailure(err),
+        ...described,
         content,
         documentIds,
         files,

@@ -20,6 +20,7 @@ the last AI_MAX_HISTORY_MESSAGES messages, and is recorded with its token
 counts (usage_service).
 """
 
+import asyncio
 import logging
 import re
 import secrets
@@ -50,8 +51,8 @@ from app.models.appointment import AppointmentStatus, CancellationReason
 from app.schemas.appointment import AppointmentCreate, Reschedule, StatusChange
 from app.services import appointment_service
 from app.services.ai import (
-    document_processor, extraction_worker, guardrails, medical_reports, medical_tools, redaction, tools as agent_tools,
-    usage_service,
+    document_processor, extraction_worker, guardrails, intents, medical_reports, medical_tools, redaction,
+    tools as agent_tools, usage_service,
 )
 from app.services.ai.provider import AiUnavailableError, Attachment, OnText, Provider, Turn
 
@@ -190,7 +191,9 @@ async def upload_documents(
         try:
             extracted = await extraction_worker.run(document_processor.extract_or_refusal, data, filename)
         except extraction_worker.ExtractionBusy:
-            raise AiUnavailableError("The server is busy reading other documents. Please try again in a minute.", code="AI_BUSY") from None
+            raise AiUnavailableError(
+                "The server is busy reading other documents. Please try again in a minute.", code="AI_BUSY", category="server_busy"
+            ) from None
         except (extraction_worker.ExtractionTimeout, extraction_worker.ExtractionFailed):
             raise UnsupportedFileError(f"{filename}: the file took too long to read on this server", code="FILE_TOO_COMPLEX") from None
         if isinstance(extracted, tuple):
@@ -369,7 +372,13 @@ FAILURES = {
     "INTENT_UNCERTAIN": "I couldn't work out what you need from that. Could you say it in one sentence, for example "
     "\"show my past appointments\" or \"find a cardiologist\"?",
 }
-RETRYABLE = ("AI_UNAVAILABLE", "AI_TIMEOUT")
+RETRYABLE = ("AI_UNAVAILABLE", "AI_PROVIDER_BUSY", "AI_TIMEOUT")
+# D137: how many times one model step is attempted for a transient provider failure
+# (overloaded, unreachable, 5xx), and the pause before each retry. A timeout is retried
+# once only (each attempt can already take a while). Rate limits, quota, credentials,
+# model and rejected requests are never retried here: the same call would fail again.
+MODEL_ATTEMPTS = {"AI_UNAVAILABLE": 3, "AI_PROVIDER_BUSY": 3, "AI_TIMEOUT": 2}
+RETRY_PAUSE_SECONDS = (0.8, 2.0)
 # What a failed lookup was about, for a specific message ("I couldn't retrieve your appointments ...").
 TOOL_SUBJECTS = {
     "get_my_appointments": "your appointments", "list_appointments": "the appointments",
@@ -603,6 +612,10 @@ async def send_message(
         await db.refresh(assistant_message)
         return SendResult(conversation, user_message, assistant_message)
 
+    direct = await _answer_directly(db, principal, storage, conversation, user_message, said, documents, on_text, stage)
+    if direct is not None:
+        return direct
+
     await usage_service.check_limits(db, principal)
 
     history = (
@@ -667,17 +680,27 @@ async def send_message(
         streamed["this_step"] = False  # the model's next words start a new paragraph
 
     async def complete():
-        """One model request; a transient failure is retried once if nothing was streamed yet."""
-        for attempt in (1, 2):
+        """One model request. A transient failure (MODEL_ATTEMPTS) is retried with a short
+        pause, but only while nothing of this step was streamed yet: a model call has no side
+        effects (tools run only after it returns), so repeating it cannot repeat any action."""
+        attempt = 0
+        while True:
+            attempt += 1
             try:
                 redactor.__init__()  # a retried request starts its text afresh
                 reply = await provider.complete(system=system, turns=turns, tools=specs, on_text=forward)
                 await emit(redactor.flush())
                 return reply
             except AiUnavailableError as exc:
-                if attempt == 2 or exc.code not in RETRYABLE or streamed["this_step"]:
+                if attempt >= MODEL_ATTEMPTS.get(exc.code, 1) or streamed["this_step"]:
                     raise
-                logger.info("ai_provider_retry", extra={"code": exc.code})
+                pause = RETRY_PAUSE_SECONDS[min(attempt - 1, len(RETRY_PAUSE_SECONDS) - 1)]
+                logger.info(
+                    "ai_provider_retry",
+                    extra={"code": exc.code, "category": getattr(exc, "category", None),
+                           "provider_status": getattr(exc, "provider_status", None), "attempt": attempt, "pause_s": pause},
+                )
+                await asyncio.sleep(pause)
 
     last_error = None
     last_error_tool = None
@@ -737,8 +760,9 @@ async def send_message(
                     last_error, last_error_tool = outcome.result["error_code"], call.name
                 turns.append(Turn(role="tool", tool_call_id=call.id, tool_name=call.name, tool_result=outcome.result))
     except AiUnavailableError as exc:
-        # Nothing of the conversation is saved, but the attempt counts
-        # against the limits (the provider's quota was used too).
+        # Nothing of the conversation is saved. The attempt is recorded (the provider's
+        # quota may have been used, and it counts for the per-minute and server limits),
+        # but a failed answer is not charged to the user's daily allowance (D137).
         await db.rollback()
         usage_service.record(
             db, user_id, status="failed", error_code=exc.code, input_tokens=used["input"], output_tokens=used["output"],
@@ -778,6 +802,43 @@ async def send_message(
         "ai_timing",
         extra={**timing, "tools_ms": round(timing["tools_ms"], 1), "save_ms": _ms_since(step), "total_ms": _ms_since(started)},
     )
+    return SendResult(conversation, user_message, assistant_message)
+
+
+async def _answer_directly(
+    db: AsyncSession, principal: Principal, storage, conversation, user_message, said: str, documents, on_text, stage: dict
+) -> "SendResult | None":
+    """D137: a whole, unambiguous request for the user's own records ("show my upcoming
+    appointments") is answered by the same tool the model would call, without the model:
+    the tool's permission and ownership checks apply, and the answer is saved like any
+    other. No model call means no provider tokens, so (like emergency guidance and
+    confirmations) it does not count against the AI message allowance, and it keeps
+    working while the AI service is unavailable. A lookup that fails is not answered
+    here: the request goes on to the model, which reports it as before."""
+    request = intents.match(said) if not documents else None
+    if request is None:
+        return None
+    tools = agent_tools.available_tools(principal)
+    if request.tool not in tools:
+        return None
+    started = time.perf_counter()
+    stage.update(stage=f"direct {request.tool}")
+    stage["tools"].append(request.tool)
+    outcome = await agent_tools.run_tool(
+        db, principal, tools, request.tool, request.arguments, medical_tools.ToolContext(storage=storage)
+    )
+    if outcome.result.get("error_code") not in (None, "DATA_NOT_FOUND"):
+        logger.info("ai_direct_answer_fallback", extra={"tool": request.tool, "error_code": outcome.result.get("error_code")})
+        return None
+    reply = outcome.reply or intents.lead(outcome.card)
+    cards = [c for c in (outcome.card, *outcome.extra_cards) if c]
+    if on_text is not None:
+        await on_text(reply)
+    assistant_message = AiMessage(conversation_id=conversation.id, role="assistant", content=reply, results=cards[-MAX_CARDS:] or None)
+    db.add(assistant_message)
+    stage.update(stage="save")
+    await db.commit()
+    logger.info("ai_direct_answer", extra={"tool": request.tool, "total_ms": _ms_since(started)})
     return SendResult(conversation, user_message, assistant_message)
 
 

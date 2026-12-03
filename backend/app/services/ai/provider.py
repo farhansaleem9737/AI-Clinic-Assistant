@@ -21,10 +21,37 @@ from app.core.exceptions import DomainError
 logger = logging.getLogger(__name__)
 
 
+# Codes for which trying the same request again soon can succeed (D137).
+RETRYABLE_CODES = frozenset({"AI_UNAVAILABLE", "AI_PROVIDER_BUSY", "AI_TIMEOUT", "AI_RATE_LIMITED", "AI_BUSY"})
+
+
 class AiUnavailableError(DomainError):
-    """No provider configured, or it failed / refused. Retrying later may work."""
+    """No provider configured, or it failed / refused.
+
+    D137: every failure also says *why*, for the logs and the client:
+    `category` (provider_timeout, provider_overloaded, provider_error,
+    provider_network, provider_auth_failed, provider_model_unavailable,
+    provider_region_unsupported, provider_bad_request, provider_rate_limited,
+    provider_quota_exhausted, not_configured, server_busy, malformed_response),
+    the provider's HTTP `provider_status` when there was one, and whether
+    `retryable` (the same request may work again soon)."""
 
     code = "AI_UNAVAILABLE"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        details: dict | None = None,
+        category: str = "provider_error",
+        provider_status: int | None = None,
+        retryable: bool | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+        self.category = category
+        self.provider_status = provider_status
+        self.retryable = self.code in RETRYABLE_CODES if retryable is None else retryable
 
 
 @dataclass(frozen=True)
@@ -106,10 +133,21 @@ def provider_failure(status: int | None, what: str) -> AiUnavailableError:
     # Provider error bodies can echo the request; only the status is kept.
     logger.warning("ai_provider_failed", extra={"provider": settings.ai_provider.value, "status": status, "what": what})
     if status == 429:
-        return AiUnavailableError("The AI service is busy (rate limit). Please try again shortly.", code="AI_RATE_LIMITED")
+        return AiUnavailableError(
+            "The AI service is busy (rate limit). Please try again shortly.", code="AI_RATE_LIMITED",
+            category="provider_rate_limited", provider_status=status,
+        )
     if status in (401, 403):
-        return AiUnavailableError("The AI service rejected the server's credentials.", code="AI_AUTH_FAILED")
-    return AiUnavailableError("The AI service did not answer. Please try again.")
+        return AiUnavailableError(
+            "The AI service rejected the server's credentials.", code="AI_AUTH_FAILED",
+            category="provider_auth_failed", provider_status=status,
+        )
+    if status in (502, 503, 504):
+        return AiUnavailableError(
+            "The AI service is temporarily busy. Please try again shortly.", code="AI_PROVIDER_BUSY",
+            category="provider_overloaded", provider_status=status,
+        )
+    return AiUnavailableError("The AI service did not answer. Please try again.", provider_status=status)
 
 
 class OpenAICompatibleProvider:
@@ -204,7 +242,7 @@ def get_provider() -> Provider:
     if not settings.ai_configured:
         raise AiUnavailableError(
             "The AI assistant is not configured on this server yet (AI_PROVIDER, the model and the API key).",
-            code="AI_NOT_CONFIGURED",
+            code="AI_NOT_CONFIGURED", category="not_configured", retryable=False,
         )
     key = settings.ai_key.get_secret_value()
     model = settings.ai_model_name

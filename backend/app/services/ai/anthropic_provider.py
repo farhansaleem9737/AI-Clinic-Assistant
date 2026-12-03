@@ -134,7 +134,9 @@ class AnthropicProvider:
                 # tool_use id to answer, so re-issue the step (bounded).
                 json_retries += 1
                 if json_retries > MAX_JSON_RETRIES:
-                    raise AiUnavailableError("The AI service returned an unreadable answer. Please try again.") from None
+                    raise AiUnavailableError(
+                        "The AI service returned an unreadable answer. Please try again.", category="malformed_response"
+                    ) from None
             except anthropic.RateLimitError as exc:
                 raise provider_failure(429, "anthropic") from exc
             except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:

@@ -17,7 +17,7 @@ from app.services.ai import extraction_worker
 from app.realtime import capture  # noqa: F401  (installs the commit hooks that publish live events)
 from app.realtime.hub import hub
 
-setup_logging(settings.log_level)
+setup_logging(settings.log_level, environment=settings.environment.value)
 logger = logging.getLogger("app")
 
 
@@ -26,6 +26,17 @@ async def lifespan(app: FastAPI):
     logger.info(
         "startup",
         extra={"environment": settings.environment.value, "cors_origins": settings.cors_origins},
+    )
+    # D137: how the assistant is set up, never the key itself: a missing key, an unset
+    # model or a value pasted with spaces/quotes is visible in the first lines of the log.
+    from app.core.config import PASTED_AI_VALUES
+
+    logger.info(
+        "ai_config",
+        extra={
+            "provider": settings.ai_provider.value, "model": settings.ai_model_name, "key_present": settings.ai_key is not None,
+            "configured": settings.ai_configured, "cleaned_pasted_values": len(PASTED_AI_VALUES),
+        },
     )
     # Log loudly when the database is behind the code's migrations (never changes it).
     await schema_check.check(engine)
@@ -79,3 +90,35 @@ async def root():
 async def health_check():
     # "schema": "behind" means migrations are pending (see the startup log).
     return {"status": "healthy", "schema": schema_check.state["status"]}
+
+
+# Readiness (D137), separate from liveness: /health above stays the platform's health
+# check and never touches a dependency, so a database or AI-provider outage cannot get
+# the process restarted. This one checks that requests can actually be served: one
+# `SELECT 1` (bounded), the schema, and whether the AI assistant is configured (key,
+# model, provider present: no call is made to the provider). Booleans only, nothing
+# about hosts, versions or keys.
+READY_DB_TIMEOUT_SECONDS = 3
+
+
+@app.get("/health/ready", tags=["health"])
+async def readiness_check():
+    import asyncio
+
+    from fastapi.responses import JSONResponse
+    from sqlalchemy import text
+
+    database = True
+    try:
+        async with asyncio.timeout(READY_DB_TIMEOUT_SECONDS):
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+    except Exception as exc:  # reported, not raised: readiness answers either way
+        database = False
+        logger.warning("readiness_database_failed", extra={"error": type(exc).__name__})
+    schema = schema_check.state["status"]
+    ready = database and schema != "behind"
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"ready": ready, "database": database, "schema": schema, "ai_configured": settings.ai_configured},
+    )

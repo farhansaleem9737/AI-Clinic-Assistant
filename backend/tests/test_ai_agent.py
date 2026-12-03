@@ -451,12 +451,15 @@ async def test_stream_sends_text_as_it_comes_and_saves_exactly_that(client, auth
 
 
 async def test_stream_errors_arrive_as_an_event_and_save_nothing(client, auth_headers, provider):
-    # Twice: one transient failure is retried (D103); the second is reported.
-    provider.replies = [AiUnavailableError("The AI service did not answer. Please try again.")] * 2
+    # Three times: a transient failure is retried (D103, D137: up to three attempts); then it is reported.
+    provider.replies = [AiUnavailableError("The AI service did not answer. Please try again.")] * 3
     headers = await auth_headers(RoleCode.patient)
     events = parse_sse((await client.post(f"{BASE}/messages/stream", json={"text": "hi"}, headers=headers)).text)
     assert len(events[0][1].pop("request_id")) == 32  # matches the server log lines (D132)
-    assert events == [("error", {"code": "AI_UNAVAILABLE", "message": "The AI service did not answer. Please try again."})]
+    assert events == [("error", {
+        "code": "AI_UNAVAILABLE", "message": "The AI service did not answer. Please try again.",
+        "status": 503, "category": "provider_error", "retryable": True,  # D137: no guessing in the browser
+    })]
     assert (await client.get(f"{BASE}/conversations", headers=headers)).json() == []
     body = {"text": "x", "conversation_id": str(uuid4())}
     events = parse_sse((await client.post(f"{BASE}/messages/stream", json=body, headers=headers)).text)

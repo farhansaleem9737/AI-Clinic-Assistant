@@ -4,6 +4,8 @@ expiring confirmations, role-aware tools and result cards. Every external
 model call is mocked; all data is synthetic test fixtures."""
 
 import asyncio
+
+import httpx
 import json
 from datetime import timedelta
 from types import SimpleNamespace
@@ -134,7 +136,11 @@ async def test_gemini_blocked_and_truncated_answers_are_never_run_or_faked():
         (errors.ClientError(400, {"error": {"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT"}}), "AI_AUTH_FAILED"),
         (errors.ClientError(403, {"error": {"code": 403, "message": "denied", "status": "PERMISSION_DENIED"}}), "AI_AUTH_FAILED"),
         (errors.ClientError(404, {"error": {"code": 404, "message": "models/x is not found", "status": "NOT_FOUND"}}), "AI_MODEL_UNAVAILABLE"),
-        (errors.ServerError(503, {"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}}), "AI_UNAVAILABLE"),
+        (errors.ServerError(503, {"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}}), "AI_PROVIDER_BUSY"),
+        (errors.ServerError(500, {"error": {"code": 500, "message": "internal", "status": "INTERNAL"}}), "AI_UNAVAILABLE"),
+        (errors.ClientError(400, {"error": {"code": 400, "message": "User location is not supported for the API use.", "status": "FAILED_PRECONDITION"}}), "AI_REGION_UNSUPPORTED"),
+        (errors.ClientError(400, {"error": {"code": 400, "message": "Invalid JSON payload", "status": "INVALID_ARGUMENT"}}), "AI_REQUEST_REJECTED"),
+        (httpx.ConnectError("refused"), "AI_UNAVAILABLE"),
         (asyncio.TimeoutError(), "AI_TIMEOUT"),
     ],
 )

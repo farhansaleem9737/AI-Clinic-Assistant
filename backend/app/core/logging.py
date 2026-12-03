@@ -9,11 +9,17 @@ event names, not values.
 
 import json
 import logging
+import os
 import sys
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+
+# Stamped on every line (D137), so a log search shows which deployment wrote it.
+# Render sets RENDER_GIT_COMMIT for each deploy; APP_BUILD overrides it elsewhere.
+BUILD = (os.environ.get("APP_BUILD") or os.environ.get("RENDER_GIT_COMMIT") or "local")[:12]
+_context: dict[str, str] = {"build": BUILD}
 
 # Attributes every LogRecord has; anything else was passed via ``extra=``.
 _STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
@@ -26,6 +32,7 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "event": record.getMessage(),
+            **_context,
         }
         request_id = request_id_var.get()
         if request_id:
@@ -38,7 +45,9 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
-def setup_logging(level: str = "INFO") -> None:
+def setup_logging(level: str = "INFO", *, environment: str | None = None) -> None:
+    if environment:
+        _context["env"] = environment
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
 

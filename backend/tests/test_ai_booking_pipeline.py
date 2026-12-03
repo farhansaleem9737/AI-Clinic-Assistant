@@ -228,13 +228,15 @@ def _failure_logs(caplog):
 async def test_gemini_failing_mid_booking_says_where_and_saves_nothing(client, clinic, cardiologist, gemini, caplog):
     alice = await clinic.headers_for(clinic.patient_a.user_id)
     overloaded = httpx.Response(503, json={"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}})
-    # The second step fails twice: one transient failure is retried (D103), the second is reported.
-    gemini([_sse(call_part("search_doctors", specialization="cardiology"))], overloaded, overloaded)
+    # The second step fails three times: a transient failure is retried (D103, D137), then reported.
+    gemini([_sse(call_part("search_doctors", specialization="cardiology"))], overloaded, overloaded, overloaded)
     events = await stream(client, alice, "Book me with a cardiologist")
     kind, error = events[-1]
-    assert kind == "error" and error["code"] == "AI_UNAVAILABLE" and len(error["request_id"]) == 32
+    assert kind == "error" and error["code"] == "AI_PROVIDER_BUSY" and len(error["request_id"]) == 32
+    assert (error["status"], error["category"], error["retryable"]) == (503, "provider_overloaded", True)
     [log] = _failure_logs(caplog)
-    assert (log.code, log.stage, log.model_steps, log.tools) == ("AI_UNAVAILABLE", "model step 2", 2, ["search_doctors"])
+    assert (log.code, log.stage, log.model_steps, log.tools) == ("AI_PROVIDER_BUSY", "model step 2", 2, ["search_doctors"])
+    assert (log.category, log.provider_status, log.retryable) == ("provider_overloaded", 503, True)
     assert (await client.get(f"{BASE}/conversations", headers=alice)).json() == []  # "Not sent": nothing was kept
 
 

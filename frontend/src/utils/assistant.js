@@ -208,42 +208,97 @@ export function usageNote(usage) {
 // server may have finished and saved the answer; check before sending again.
 const RATE_LIMITED = new Set(["AI_RATE_LIMITED", "AI_USER_RATE_LIMITED", "AI_SERVER_BUSY"]);
 const LIMIT_REACHED = new Set(["AI_USER_DAILY_LIMIT", "AI_SERVER_DAILY_LIMIT", "AI_QUOTA_EXHAUSTED"]);
+// The server's AI set-up is wrong (key, model, region, a rejected request): retrying cannot
+// help until the clinic fixes it; the reference lets them find it in the server log (D137).
+const SERVER_SETUP = new Set(["AI_AUTH_FAILED", "AI_MODEL_UNAVAILABLE", "AI_NOT_CONFIGURED", "AI_REGION_UNSUPPORTED", "AI_REQUEST_REJECTED"]);
 const FAILURE_TITLE = "Couldn't complete that response";
 
 export function describeFailure(err) {
   const status = err?.response?.status;
   const error = err?.response?.data?.error ?? {};
-  // D132: the server's request id (first 8 characters), so a failure can be found in its logs.
-  const reference = typeof error.request_id === "string" ? error.request_id.slice(0, 8) : null;
+  // D132/D137: the request's reference (first 8 characters): the server's request id, or
+  // the browser's own when no answer arrived. The server uses the browser's id when it
+  // receives the request, so both name the same log lines.
+  const id = typeof error.request_id === "string" ? error.request_id : err?.requestId;
+  const reference = typeof id === "string" ? id.slice(0, 8) : null;
+  // `received`: the server answered (so the message reached it), even though no answer was saved.
+  const received = Boolean(err?.response) && error.code !== "STREAM_INTERRUPTED" && !String(error.code ?? "").startsWith("HTTP_");
   const failure = (kind, message, { retry = true, uncertain = false } = {}) => ({
-    kind, title: FAILURE_TITLE, message, retry, uncertain, reference,
+    kind, title: FAILURE_TITLE, message, retry, uncertain, reference, received, code: error.code ?? null, status: status ?? null,
   });
-  if (!err?.response || error.code === "STREAM_INTERRUPTED") {
+  if (!err?.response) {
+    // No answer at all. The connection may have dropped after the server received the
+    // message, so Try again first checks for a saved answer (uncertain).
+    return failure("network", "Unable to connect to the assistant. Check your connection and try again.", { uncertain: true });
+  }
+  if (error.code === "STREAM_INTERRUPTED") {
     return failure("network", "Connection interrupted. Check your internet connection and try again.", { uncertain: true });
+  }
+  if (status === 401) {
+    return failure("session", "Your session has expired. Please sign in again.", { retry: false });
   }
   if (error.code === "AI_TIMEOUT" || status === 504) {
     return failure("timeout", "This request is taking longer than expected. You can try again.");
   }
+  if (error.code === "AI_PROVIDER_BUSY") {
+    return failure("provider_busy", "The AI service is temporarily busy. Please try again shortly.");
+  }
   if (RATE_LIMITED.has(error.code)) {
     return failure("rate_limit", "The assistant is receiving too many requests right now. Please try again in a moment.");
+  }
+  if (error.code === "AI_USER_DAILY_LIMIT") {
+    return failure("limit", "You have reached your daily AI message limit. It resets tomorrow.", { retry: false });
   }
   if (LIMIT_REACHED.has(error.code)) {
     // Our own limit messages say when it resets; trying again now cannot help.
     return failure("limit", error.message || "The assistant's limit for today has been reached.", { retry: false });
   }
+  if (SERVER_SETUP.has(error.code)) {
+    return failure(
+      "server_setup",
+      "The assistant isn't available right now because of a problem with the clinic's AI set-up. Please try again later; quote the reference if you contact the clinic.",
+      { retry: false }
+    );
+  }
   if (error.code === "AI_BUSY") {
     return failure("busy", "The assistant is busy answering other people right now. Please try again in a moment.");
+  }
+  if (error.code === "DATABASE_UNAVAILABLE") {
+    return failure("database", "The clinic system had a brief connection problem. Nothing was booked or changed. Please try again.");
+  }
+  if (error.code === "STREAM_MALFORMED") {
+    return failure("malformed", "The answer could not be read. Please try again.", { uncertain: true });
   }
   if (error.code === "AI_FAILED") {
     // An unexpected server error: nothing of this request was kept, so nothing was booked or changed.
     return failure("server", "Something went wrong on our side while answering. Nothing was booked or changed. Please try again.");
   }
   if (status >= 500) return failure("unavailable", "The assistant is temporarily unavailable. Please try again shortly.");
-  if (status >= 400 && status !== 401 && error.message) {
+  if (status >= 400 && error.message) {
     // A rule of this clinic (e.g. documents switched off): the same request would fail again.
     return failure("refused", error.message, { retry: false });
   }
   return failure("unknown", "Something went wrong while preparing your response. Please try again.");
+}
+
+// The build this page came from (D137), for diagnostics: set at build time (vite.config.js).
+export const BUILD = typeof __APP_BUILD__ === "string" ? __APP_BUILD__ : "dev";
+
+// One console line per failed assistant request (D137): what a developer needs to find
+// it in the server log, and nothing private (no message text, tokens, cookies or health
+// data). Called once per failure, so a failure is never logged twice.
+export function logFailure(err, described) {
+  console.warn("[Clinic AI] Request failed", {
+    reference: described.reference,
+    path: err?.path ?? null,
+    status: described.status,
+    code: described.code,
+    category: err?.response?.data?.error?.category ?? described.kind,
+    retryable: err?.response?.data?.error?.retryable ?? described.retry,
+    received: described.received,
+    durationMs: err?.durationMs ?? null,
+    build: BUILD,
+  });
 }
 
 // Markdown links keep only their text, and absolute URLs are dropped: the cards

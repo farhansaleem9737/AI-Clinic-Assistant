@@ -29,26 +29,53 @@ TRUNCATED = "My answer was cut short by the configured output limit. Please ask 
 
 
 def gemini_failure(exc: Exception) -> AiUnavailableError:
-    """The assistant's error for a failed Gemini call. Only the status is logged."""
+    """The assistant's error for a failed Gemini call (D137: with its category,
+    status and retryability). The provider's text is matched for a few known
+    phrases but never logged or shown: it can echo the request."""
     status = getattr(exc, "code", None)
+    status = status if isinstance(status, int) else None
     text = f"{getattr(exc, 'status', '')} {getattr(exc, 'message', '')}".lower()
-    logger.warning("ai_provider_failed", extra={"provider": "gemini", "status": status, "what": type(exc).__name__})
+
+    def fail(message: str, code: str, category: str) -> AiUnavailableError:
+        error = AiUnavailableError(message, code=code, category=category, provider_status=status)
+        logger.warning(
+            "ai_provider_failed",
+            extra={"provider": "gemini", "status": status, "what": type(exc).__name__, "code": code,
+                   "category": category, "retryable": error.retryable},
+        )
+        return error
+
     if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
-        return AiUnavailableError("The AI service took too long to answer. Please try again.", code="AI_TIMEOUT")
+        return fail("The AI service took too long to answer. Please try again.", "AI_TIMEOUT", "provider_timeout")
+    if isinstance(exc, httpx.HTTPError):  # connection refused / reset / DNS: never reached Gemini
+        return fail("The AI service could not be reached. Please try again.", "AI_UNAVAILABLE", "provider_network")
     if status == 429:
         if "quota" in text or "resource_exhausted" in text:
-            return AiUnavailableError(
-                "The AI service's usage quota for this server is used up. Please try again later.", code="AI_QUOTA_EXHAUSTED"
+            return fail(
+                "The AI service's usage quota for this server is used up. Please try again later.",
+                "AI_QUOTA_EXHAUSTED", "provider_quota_exhausted",
             )
-        return AiUnavailableError("The AI service is busy (rate limit). Please try again shortly.", code="AI_RATE_LIMITED")
+        return fail("The AI service is busy (rate limit). Please try again shortly.", "AI_RATE_LIMITED", "provider_rate_limited")
     # Gemini answers 400 INVALID_ARGUMENT "API key not valid" for a bad key.
     if status in (401, 403) or (status == 400 and "api key" in text):
-        return AiUnavailableError("The AI service rejected the server's credentials.", code="AI_AUTH_FAILED")
+        return fail("The AI service rejected the server's credentials.", "AI_AUTH_FAILED", "provider_auth_failed")
     if status == 404:
-        return AiUnavailableError(
-            "The configured AI model is not available to this server's API project.", code="AI_MODEL_UNAVAILABLE"
+        return fail(
+            "The configured AI model is not available to this server's API project.",
+            "AI_MODEL_UNAVAILABLE", "provider_model_unavailable",
         )
-    return AiUnavailableError("The AI service did not answer. Please try again.")
+    if status == 400 and "location" in text:
+        # FAILED_PRECONDITION "User location is not supported": the server's region, not the user's request.
+        return fail(
+            "The AI service is not available from this server's region.", "AI_REGION_UNSUPPORTED", "provider_region_unsupported"
+        )
+    if status == 400:
+        # The request itself was refused (e.g. a tool schema): the same request would fail again.
+        return fail("The AI service could not process this request.", "AI_REQUEST_REJECTED", "provider_bad_request")
+    if status in (502, 503, 504):
+        # 503 UNAVAILABLE "The model is overloaded": common at busy times; it passes.
+        return fail("The AI service is temporarily busy. Please try again shortly.", "AI_PROVIDER_BUSY", "provider_overloaded")
+    return fail("The AI service did not answer. Please try again.", "AI_UNAVAILABLE", "provider_error")
 
 
 def _parts(turn: Turn) -> list[types.Part]:

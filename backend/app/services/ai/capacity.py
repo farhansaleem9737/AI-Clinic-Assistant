@@ -35,7 +35,7 @@ def slot() -> Iterator[None]:
     limit = settings.ai_max_concurrent_requests
     if limit and _active >= limit:
         logger.warning("ai_busy", extra={"active": _active, "limit": limit})
-        raise AiUnavailableError(BUSY, code="AI_BUSY")
+        raise AiUnavailableError(BUSY, code="AI_BUSY", category="server_busy")
     _active += 1
     try:
         yield

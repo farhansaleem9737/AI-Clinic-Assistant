@@ -1,6 +1,7 @@
 import { Building2, ServerCog } from "lucide-react";
 import { useEffect, useState } from "react";
 import Alert from "../components/Alert";
+import AiServiceCheck from "../components/admin/AiServiceCheck";
 import { getErrorMessage } from "../services/api";
 import { getClinicSettings, updateClinicSettings } from "../services/workspaceService";
 import { EMAIL_PATTERN } from "../utils/validation";
@@ -171,6 +172,7 @@ export default function AdminSettings() {
             doctor&apos;s own slot length is set on their weekly schedule.
           </p>
         </section>
+        <AiServiceCheck />
       </div>
     </div>
   );

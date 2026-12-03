@@ -68,6 +68,24 @@ DOCTOR_APPROVAL_REQUIREMENT_NAMES = (
 )
 
 
+# AI values pasted into a hosting dashboard often carry a trailing space or newline,
+# or the quotes from a .env line ("GEMINI_API_KEY="abc""). Sent as they are, Google
+# rejects every request (AI_AUTH_FAILED / AI_MODEL_UNAVAILABLE) while the same value
+# works locally (D137). Removed here; ai_config_notes() reports that it happened.
+PASTED_AI_VALUES: list[str] = []
+
+
+def _clean_pasted(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in "\"'":
+        cleaned = cleaned[1:-1].strip()
+    if cleaned != value:
+        PASTED_AI_VALUES.append("whitespace or quotes")
+    return cleaned
+
+
 class Settings(BaseSettings):
     environment: Environment = Environment.development
 
@@ -342,12 +360,14 @@ class Settings(BaseSettings):
     @field_validator("ai_model", "ai_base_url", "gemini_model", "gemini_thinking_level", mode="before")
     @classmethod
     def blank_ai_setting_is_unset(cls, value: object) -> object:
-        return None if isinstance(value, str) and (not value.strip() or "CHANGE_ME" in value) else value
+        value = _clean_pasted(value)
+        return None if isinstance(value, str) and (not value or "CHANGE_ME" in value) else value
 
     @field_validator("ai_api_key", "anthropic_api_key", "gemini_api_key", mode="before")
     @classmethod
     def blank_ai_key_is_unset(cls, value: object) -> object:
-        return None if isinstance(value, str) and (not value.strip() or "CHANGE_ME" in value) else value
+        value = _clean_pasted(value)
+        return None if isinstance(value, str) and (not value or "CHANGE_ME" in value) else value
 
     @property
     def ai_key(self) -> SecretStr | None:

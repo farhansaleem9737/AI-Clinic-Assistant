@@ -7,6 +7,11 @@ The per-user check holds a transaction-scoped advisory lock (namespace 5)
 for the rest of the request, so one user's parallel requests cannot both
 slip under the limit. The server-wide limits count finished requests, so
 requests still in flight at the same moment can exceed them by a few.
+
+D137: the per-user *daily* allowance (and "N of M messages left") counts
+answered messages only (status "ok"). A request the AI service failed is still
+recorded, and still counts for the per-minute and server-wide limits, but it
+does not use up one of the user's messages for the day.
 """
 
 import logging
@@ -54,11 +59,14 @@ async def check_limits(db: AsyncSession, principal: Principal) -> None:
     minute_ago = now - timedelta(minutes=1)
     day_start = _day_start(now)
     mine = AiUsage.user_id == principal.user_id
+    # D137: the user's daily allowance counts answered messages only; a request the
+    # AI service failed is recorded (cost, per-minute limit) but not charged to them.
+    answered = AiUsage.status == "ok"
     counts = (
         await db.execute(
             select(
                 func.count().filter(mine, AiUsage.created_at >= minute_ago),
-                func.count().filter(mine, AiUsage.created_at >= day_start),
+                func.count().filter(mine, answered, AiUsage.created_at >= day_start),
                 func.count().filter(AiUsage.created_at >= minute_ago),
                 func.count().filter(AiUsage.created_at >= day_start),
             ).where(AiUsage.created_at >= min(minute_ago, day_start))
@@ -122,7 +130,11 @@ async def summary(db: AsyncSession, principal: Principal) -> UsageSummary:
     day_start = _day_start(now)
     count, tokens_in, tokens_out = (
         await db.execute(
-            select(func.count(), func.coalesce(func.sum(AiUsage.input_tokens), 0), func.coalesce(func.sum(AiUsage.output_tokens), 0))
+            select(
+                func.count().filter(AiUsage.status == "ok"),
+                func.coalesce(func.sum(AiUsage.input_tokens), 0),
+                func.coalesce(func.sum(AiUsage.output_tokens), 0),
+            )
             .where(AiUsage.user_id == principal.user_id, AiUsage.created_at >= day_start)
         )
     ).one()

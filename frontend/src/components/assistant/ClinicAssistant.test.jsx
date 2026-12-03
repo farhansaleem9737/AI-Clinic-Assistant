@@ -303,7 +303,8 @@ describe("Assistant panel: screenshot design", () => {
     );
     await waitFor(() => expect(within(panel).getByRole("alert")).toHaveTextContent("Nothing was booked or changed."));
     expect(within(panel).getByRole("alert")).toHaveTextContent("Reference: 77991382");
-    expect(within(panel).getByText("Not sent")).toBeInTheDocument();
+    // D137: the server received it (it answered with an error), so not "Not sent".
+    expect(within(panel).getByText("Received, not answered")).toBeInTheDocument();
 
     // A new question replaces the failed one; Stop before any text: the word goes at once.
     await user.type(within(panel).getByLabelText("Message"), "again{Enter}");
@@ -336,7 +337,7 @@ describe("Assistant panel: screenshot design", () => {
     const card = await within(panel).findByRole("alert");
     expect(card).toHaveTextContent("The assistant is receiving too many requests right now. Please try again in a moment.");
     expect(within(panel).getByText("hello")).toBeInTheDocument();
-    expect(within(panel).getByText("Not sent")).toBeInTheDocument();
+    expect(within(panel).getByText("Received, not answered")).toBeInTheDocument();
     expect(within(panel).getByLabelText("Message")).toHaveValue(""); // not duplicated into the composer
 
     await user.click(within(card).getByRole("button", { name: "Try again" }));
@@ -351,7 +352,8 @@ describe("Assistant panel: screenshot design", () => {
     streamAssistantMessage.mockRejectedValue(new TypeError("Failed to fetch"));
     const { user, panel } = await sendHello();
     const card = await within(panel).findByRole("alert");
-    expect(card).toHaveTextContent("Connection interrupted. Check your internet connection and try again.");
+    expect(card).toHaveTextContent("Unable to connect to the assistant. Check your connection and try again.");
+    expect(within(panel).getByText("Not sent")).toBeInTheDocument(); // no answer came back
     const now = new Date().toISOString();
     listConversations.mockResolvedValue({ data: [{ id: "c-9", title: "hello", created_at: now, updated_at: now }] });
     getConversation.mockResolvedValue({

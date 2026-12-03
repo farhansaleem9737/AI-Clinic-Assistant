@@ -133,11 +133,12 @@ async def test_a_failed_lookup_is_explained_not_blamed_on_the_user(client, clini
     assert tool_results(provider.calls[1])["get_my_appointments"]["error_code"] == "TOOL_EXECUTION_FAILED"
 
 
-async def test_a_transient_model_failure_is_retried_once(client, clinic, provider):
+async def test_a_transient_model_failure_is_retried(client, clinic, provider):
     alice = await clinic.headers_for(clinic.patient_a.user_id)
     sent = await ask(client, alice, provider, "hello", AiUnavailableError("down", code="AI_UNAVAILABLE"), text_reply("Hello!"))
     assert sent["assistant_message"]["content"] == "Hello!"
     provider.calls.clear()
-    provider.replies = [AiUnavailableError("down"), AiUnavailableError("down")]
+    provider.replies = [AiUnavailableError("down")] * 3
     response = await client.post(f"{BASE}/messages", json={"text": "hello"}, headers=alice)
-    assert response.status_code == 503  # bounded: one retry only
+    assert response.status_code == 503  # bounded (D137): three attempts, then reported
+    assert len(provider.calls) == 3

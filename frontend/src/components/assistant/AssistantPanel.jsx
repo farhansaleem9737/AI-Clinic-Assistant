@@ -235,7 +235,7 @@ const Message = memo(function Message({ message, conversationId, onUpdated, docu
         )}
         {message.results?.length > 0 && <AssistantResults results={message.results} canBook={canBook} ownRecord={ownRecord} onAsk={onAsk} />}
         {message.action && <ActionCard message={message} conversationId={conversationId} onUpdated={onUpdated} />}
-        {message.failed && <p className="ai-msg-note">Not sent</p>}
+        {message.failed && <p className="ai-msg-note">{message.received ? "Received, not answered" : "Not sent"}</p>}
         {!message.streaming && (
           <div className="ai-msg-meta">
             {message.created_at && <time dateTime={message.created_at}>{time(message.created_at)}</time>}

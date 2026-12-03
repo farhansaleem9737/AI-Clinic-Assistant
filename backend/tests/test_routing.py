@@ -2,7 +2,7 @@ from app.main import app
 
 
 def test_every_api_route_is_versioned():
-    unversioned = [path for path in app.openapi()["paths"] if not path.startswith("/api/v1/") and path != "/health"]
+    unversioned = [path for path in app.openapi()["paths"] if not path.startswith("/api/v1/") and path not in ("/health", "/health/ready")]  # infrastructure probes (D137)
     assert unversioned == []
 
 

@@ -5,8 +5,11 @@ import { defineConfig } from 'vitest/config'
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
+  // The build id in diagnostics (D137): Vercel's commit, or VITE_APP_BUILD, or "local".
+  const build = (env.VITE_APP_BUILD || env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 12)
   return {
     plugins: [react()],
+    define: { __APP_BUILD__: JSON.stringify(build) },
     server: {
       // Allow Cloudflare quick-tunnel hostnames (npx cloudflared tunnel ...)
       // so the dev server can be shared for demos/testing on other devices.

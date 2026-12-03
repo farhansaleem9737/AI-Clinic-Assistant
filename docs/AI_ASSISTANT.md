@@ -266,3 +266,81 @@ never from server or provider text:
 - If that call gets no answer, or a server error, the card shows **Check status**
   instead of Confirm. It reloads the message's real outcome before anything can be
   decided again.
+
+## 10. Production reliability and diagnosis (D137)
+
+### What a failure tells you
+
+Every assistant request has one id. The browser creates it and sends it as
+`X-Request-ID`; the server uses it for every log line of that request (a malformed
+id is replaced by the server's own). The failure card shows its first 8
+characters as **Reference**, and the browser console shows one line:
+
+```
+[Clinic AI] Request failed {reference, path, status, code, category, retryable, received, durationMs, build}
+```
+
+No message text, token, cookie or health data is ever in it.
+
+On the server (Render › the service › **Logs**), search for the reference. A failed
+request has one `ai_request_failed` line:
+
+| Field | Meaning |
+|---|---|
+| `code` | e.g. `AI_PROVIDER_BUSY`, `AI_AUTH_FAILED`, `AI_MODEL_UNAVAILABLE` |
+| `category` | `provider_overloaded`, `provider_error`, `provider_network`, `provider_timeout`, `provider_auth_failed`, `provider_model_unavailable`, `provider_region_unsupported`, `provider_bad_request`, `provider_rate_limited`, `provider_quota_exhausted`, `not_configured`, `server_busy`, `database`, `usage_limit`, `request_rejected`, `server_error` |
+| `provider_status` | Gemini's HTTP status (403, 404, 503, …), when Gemini answered |
+| `stage` | `prepare`, `direct get_my_appointments`, `model step N`, `tool <name>`, `save` |
+| `retryable`, `http_status`, `elapsed_ms`, `model_steps`, `tools` | |
+
+Lines with the same `request_id`: `ai_request_started`, `ai_provider_failed`,
+`ai_provider_retry`, `ai_request_completed`, and `ai_stream_failed` (with the
+traceback) for an unexpected error. Every line carries `env` and `build` (the
+deployed commit, from Render's `RENDER_GIT_COMMIT`).
+
+| `code` | Fix |
+|---|---|
+| `AI_AUTH_FAILED` | `GEMINI_API_KEY` in Render is wrong, revoked or restricted (IP/referrer restrictions block a server). |
+| `AI_MODEL_UNAVAILABLE` | `GEMINI_MODEL` is not available to that key's Google project. Run `python -m app.cli.ai_check` with the production key. |
+| `AI_REGION_UNSUPPORTED` | Gemini refuses the server's region. |
+| `AI_QUOTA_EXHAUSTED` / `AI_RATE_LIMITED` | The Google project's limits (AI Studio › Rate limits). |
+| `AI_PROVIDER_BUSY` / `AI_UNAVAILABLE` | Gemini overloaded or unreachable; already retried 3 times. Passes by itself. |
+| `AI_NOT_CONFIGURED` | `AI_PROVIDER`, `GEMINI_MODEL` or `GEMINI_API_KEY` missing. |
+
+### What changed
+
+- **Direct answers.** "Show my (upcoming / past / cancelled) appointments",
+  "my appointments", "show my medical reports" — the whole message, nothing more —
+  run the same tool the model would call (`services/ai/intents.py`), with its
+  permission and ownership checks, and no model call. They work while Gemini is
+  down and use no AI message. Anything else goes to the model as before. If the
+  lookup fails, the request goes to the model, which reports it.
+- **Retries.** A model step that fails with `AI_PROVIDER_BUSY`, `AI_UNAVAILABLE`
+  (up to 3 attempts, 0.8 s and 2 s apart) or `AI_TIMEOUT` (2 attempts) is
+  repeated only if nothing of that step was streamed. A model call has no side
+  effects (tools run after it returns), so a retry cannot repeat an action.
+  Credentials, model, region, rejected requests, rate limits and quota are not
+  retried. Booking still happens only on Confirm, once (`ai-<message id>` key).
+- **Allowance.** "N of 20 messages left" and the daily limit count answered
+  messages only. A failed request is still recorded (cost tracking) and still
+  counts for the per-minute and server-wide limits.
+- **Stream.** Error events carry the real `status`, `category` and `retryable`.
+  While the server works, `: keepalive` comments every 15 s keep proxies from
+  closing the connection (only while the request's own task runs). The browser
+  parses events across chunk boundaries, with CRLF, comments and multi-line data.
+- **Delivery state.** A failed message reads "Received, not answered" when the
+  server answered with an error (nothing was saved), "Not sent" when no answer
+  arrived (Try again first checks whether it was saved).
+- **Health.** `GET /health` (Render's health check) is unchanged and touches no
+  dependency. `GET /health/ready` checks the database (3 s), the schema and whether
+  AI is configured (no provider call); booleans only; 503 when not ready.
+
+### Inspecting a request in Chrome
+
+DevTools › **Network** › filter `stream` › the `messages/stream` request:
+**Headers** shows `X-Request-ID` (request) and `x-request-id` (response, same id);
+**Response** (or EventStream) shows `event: error` with `code`, `category`,
+`status`. A `401` means the session expired; a `502`/`504` HTML page came from a
+proxy (Vercel or Render) and never reached the app. **Console** shows the
+`[Clinic AI] Request failed` line.
+

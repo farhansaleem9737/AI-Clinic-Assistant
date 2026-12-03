@@ -55,6 +55,14 @@ from app.services import rbac_service  # noqa: E402
 
 TEST_PASSWORD = "Str0ng-test-password"
 
+
+@pytest.fixture(autouse=True)
+def _no_retry_pauses(monkeypatch):
+    """Retried model steps (D137) do not sleep in tests."""
+    from app.services.ai import agent_service
+
+    monkeypatch.setattr(agent_service, "RETRY_PAUSE_SECONDS", (0, 0))
+
 # bcrypt at production cost (12 rounds) is deliberately slow; tests only need
 # correct hashing, not brute-force resistance. Production code is unaffected.
 from app.core import security  # noqa: E402

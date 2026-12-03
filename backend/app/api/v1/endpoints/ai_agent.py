@@ -10,13 +10,15 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps.auth import get_current_principal
+from app.api import error_handlers
+from app.api.deps.auth import get_current_principal, require_permission
 from app.core.config import settings
-from app.core.exceptions import BusinessRuleError, DomainError, PermissionDeniedError
+from app.core.exceptions import BusinessRuleError, DomainError, PermissionDeniedError, RateLimitedError
 from app.core.logging import request_id_var
-from app.core.permissions import Principal
+from app.core.permissions import Perm, Principal
 from app.core.storage import Storage, get_optional_storage, get_storage
 from app.db.session import get_db
 from app.models.ai import AiConversation, AiDocument, AiMessage
@@ -33,7 +35,7 @@ from app.schemas.ai import (
 )
 from app.services.ai import agent_service, capacity, tools as agent_tools, usage_service
 from app.services.ai.document_processor import EXTENSIONS
-from app.services.ai.provider import Provider, get_provider
+from app.services.ai.provider import AiUnavailableError, Provider, get_provider
 
 router = APIRouter(prefix="/ai", tags=["ai assistant"])
 logger = logging.getLogger(__name__)
@@ -91,6 +93,48 @@ async def assistant_status(principal: Principal = Depends(get_current_principal)
     )
 
 
+@router.get("/diagnostics")
+async def ai_diagnostics(
+    smoke: bool = False,
+    principal: Principal = Depends(require_permission(Perm.settings_manage)),
+):
+    """Administrators only (D137): can this server reach its AI model right now? Asks
+    the provider about the configured model with the server's key (no prompt, no
+    tokens); `smoke=true` also sends one tiny synthetic prompt (a few tokens, no
+    patient data). Answers with the same codes and categories as a failed request,
+    never the key or the provider's text."""
+    from app.core.config import AiProvider, PASTED_AI_VALUES
+
+    report: dict = {
+        "configured": settings.ai_configured, "provider": settings.ai_provider.value, "model": settings.ai_model_name,
+        "key_present": settings.ai_key is not None, "cleaned_pasted_values": bool(PASTED_AI_VALUES),
+        "model_found": None, "generation_ok": None, "ok": False, "code": None, "category": None, "provider_status": None,
+    }
+    if not settings.ai_configured:
+        report.update(code="AI_NOT_CONFIGURED", category="not_configured")
+        return report
+    if settings.ai_provider is not AiProvider.gemini:
+        report.update(code="UNSUPPORTED", category="only checked for Gemini")
+        return report
+    from app.services.ai.gemini_provider import GeminiProvider, check_model
+    from app.services.ai.provider import Turn
+
+    key = settings.ai_key.get_secret_value()
+    try:
+        info = await check_model(settings.ai_model_name, key)
+        report["model_found"] = "generateContent" in (info.get("supported_actions") or ["generateContent"])
+        if smoke:
+            reply = await GeminiProvider(model=settings.ai_model_name, api_key=key).complete(
+                system="Reply with the single word OK.", turns=[Turn(role="user", text="Say OK.")], tools=[]
+            )
+            report["generation_ok"] = bool(reply.text)
+        report["ok"] = bool(report["model_found"]) and report["generation_ok"] is not False
+    except AiUnavailableError as exc:
+        report.update(code=exc.code, category=exc.category, provider_status=exc.provider_status)
+    logger.info("ai_diagnostics", extra={k: report[k] for k in ("ok", "code", "category", "provider_status", "model_found")})
+    return report
+
+
 @router.get("/usage/me", response_model=AiUsageRead)
 async def my_usage(db: AsyncSession = Depends(get_db), principal: Principal = Depends(get_current_principal)):
     """How many assistant messages this user has sent today, against the limits."""
@@ -134,6 +178,7 @@ async def send_message(
     assistant's answer. 503 AI_NOT_CONFIGURED when no provider is set up,
     503 AI_BUSY when this server is already answering its limit (D130)."""
     started = time.perf_counter()
+    logger.info("ai_request_started", extra={"stream": False, "documents": len(body.document_ids)})
     try:
         with capacity.slot():
             result = await agent_service.send_message(
@@ -142,6 +187,7 @@ async def send_message(
     except Exception as exc:
         _log_failure(getattr(exc, "code", "AI_FAILED"), exc, started, body.conversation_id)
         raise
+    _log_completed(started, result)
     return _result(result)
 
 
@@ -153,13 +199,41 @@ def _result(result: agent_service.SendResult) -> SendResultRead:
     )
 
 
+def _http_status(exc: BaseException) -> int:
+    return error_handlers._status_for(exc) if isinstance(exc, DomainError) else 500
+
+
+def _category(exc: BaseException) -> str:
+    """D137: what kind of failure, for logs and the client (never the provider's text)."""
+    if isinstance(exc, AiUnavailableError):
+        return exc.category
+    if isinstance(exc, RateLimitedError):
+        return "usage_limit"
+    if isinstance(exc, DBAPIError):
+        return "database"
+    if isinstance(exc, DomainError):
+        return "request_rejected"
+    return "server_error"
+
+
+def _retryable(exc: BaseException) -> bool:
+    if isinstance(exc, AiUnavailableError):
+        return exc.retryable
+    if isinstance(exc, DBAPIError):
+        return bool(exc.connection_invalidated)  # a dropped connection; a fresh one will work
+    return False
+
+
 def _log_failure(code: str, exc: BaseException, started: float, conversation_id) -> None:
-    """One line per failed assistant request (D132): where it stopped and why, by code. Never content."""
+    """One line per failed assistant request (D132, D137): where it stopped and why, by code
+    and category, with the provider's HTTP status when there was one. Never content."""
     stage = agent_service.progress.get() or {}
     logger.warning(
         "ai_request_failed",
         extra={
-            "code": code, "error": type(exc).__name__, "stage": stage.get("stage", "before start"),
+            "code": code, "category": _category(exc), "error": type(exc).__name__,
+            "http_status": _http_status(exc), "provider_status": getattr(exc, "provider_status", None),
+            "retryable": _retryable(exc), "stage": stage.get("stage", "before start"),
             "model_steps": stage.get("model_steps", 0), "tools": stage.get("tools", []),
             "conversation_id": str(conversation_id) if conversation_id else None,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
@@ -167,8 +241,30 @@ def _log_failure(code: str, exc: BaseException, started: float, conversation_id)
     )
 
 
+def _log_completed(started: float, result: "agent_service.SendResult") -> None:
+    stage = agent_service.progress.get() or {}
+    logger.info(
+        "ai_request_completed",
+        extra={
+            "model_steps": stage.get("model_steps", 0), "tools": stage.get("tools", []),
+            "direct": str(stage.get("stage", "")).startswith("direct") or not stage.get("model_steps"),
+            "conversation_id": str(result.conversation.id),
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+        },
+    )
+
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+# D137: while the agent is still working (a slow model step, a tool, a retry pause), an
+# SSE comment every few seconds keeps proxies (Vercel, Render) from closing the
+# connection as idle. Comments carry no data and the browser's parser ignores them.
+# Sent only while the request's own task is running: a finished or failed task ends
+# the stream, so a keepalive can never hide a stuck request.
+KEEPALIVE_SECONDS = 15
+KEEPALIVE = ": keepalive\n\n"
 
 
 @router.post("/messages/stream")
@@ -191,12 +287,19 @@ async def stream_message(
 
     async def fail(code: str, message: str, exc: BaseException) -> None:
         # Tell the browser first: a broken database connection must not also lose the error event.
-        await queue.put(("error", {"code": code, "message": message, "request_id": request_id_var.get()}))
+        # D137: with the HTTP status the same failure gets outside a stream, its category and
+        # whether trying again can help, so the browser does not have to guess.
+        await queue.put(("error", {
+            "code": code, "message": message, "request_id": request_id_var.get(),
+            "status": _http_status(exc), "category": _category(exc), "retryable": _retryable(exc),
+        }))
         _log_failure(code, exc, started, body.conversation_id)
         try:
             await db.rollback()
         except Exception:
             logger.warning("ai_stream_rollback_failed")
+
+    logger.info("ai_request_started", extra={"stream": True, "documents": len(body.document_ids)})
 
     async def run() -> None:
         try:
@@ -206,19 +309,31 @@ async def stream_message(
                     db, principal, provider, storage,
                     conversation_id=body.conversation_id, text=body.text, document_ids=body.document_ids, on_text=on_text,
                 )
+            _log_completed(started, result)
             await queue.put(("done", _result(result).model_dump(mode="json")))
         except DomainError as exc:
             await fail(exc.code, exc.message, exc)
         except Exception as exc:
+            # The traceback goes to the server log only; the browser gets the code and the reference.
             logger.exception("ai_stream_failed")
-            await fail("AI_FAILED", "The assistant could not answer. Please try again.", exc)
+            code = "DATABASE_UNAVAILABLE" if isinstance(exc, DBAPIError) and exc.connection_invalidated else "AI_FAILED"
+            await fail(code, "The assistant could not answer. Please try again.", exc)
         finally:
             await queue.put(None)
 
     async def events():
         task = asyncio.create_task(run())
         try:
-            while (item := await queue.get()) is not None:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
+                except TimeoutError:
+                    if task.done():
+                        break  # cannot happen (run() always ends with None), but never wait forever
+                    yield KEEPALIVE
+                    continue
+                if item is None:
+                    break
                 yield _sse(*item)
         finally:
             # The browser went away (Stop): stop the agent; its work is not committed.
