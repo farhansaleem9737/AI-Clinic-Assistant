@@ -7,6 +7,7 @@ import { addMonths, longDate, monthBounds, monthLabel } from "../../utils/calend
 import { formatSlotTime, isoDateIn, timeZoneLabel } from "../../utils/datetime";
 import Alert from "../Alert";
 import AutoTokenPanel from "../booking/AutoTokenPanel";
+import ManualTimePanel from "../booking/ManualTimePanel";
 import TokenRequest from "../queue/TokenRequest";
 import BookingCalendar from "./BookingCalendar";
 
@@ -40,6 +41,8 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
   const [attempt, setAttempt] = useState(0); // bumped by "Try again"
   const [pickedHour, setPickedHour] = useState(null); // Date -> Hour -> Time (D117)
   const [mode, setMode] = useDraft(draftKey && `${draftKey}:mode`, "auto");
+  // Inside "Choose custom time": a listed free time, or one the user types (D135).
+  const [customKind, setCustomKind] = useDraft(draftKey && `${draftKey}:custom`, () => (selected?.mode === "manual" ? "manual" : "slot"));
   const auto = layout === "cards" && mode === "auto";
 
   const { first, last } = monthBounds(month);
@@ -57,7 +60,8 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
   const date = pickedDate && byDate[pickedDate] ? pickedDate : (current?.days[0]?.date ?? null);
   const slots = date ? byDate[date].slots : [];
   const slot = slots.find((s) => s.starts_at === selected?.starts_at) ?? null;
-  const stale = Boolean(current && selected && !slot);
+  // A typed-in time is checked by its own panel, not against the listed times.
+  const stale = Boolean(current && selected && selected.mode !== "manual" && !slot);
 
   // A chosen time that is no longer offered is cleared, and the user told why: it
   // was taken meanwhile (a live update, D122, or a refresh). Changing the date or
@@ -89,6 +93,12 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
     if (next === mode) return;
     setMode(next);
     onSelect(null); // the other way chooses its own time
+  };
+  // Only one way is ever active: switching drops the other way's choice.
+  const switchKind = (next) => {
+    if (next === customKind) return;
+    setCustomKind(next);
+    onSelect(null);
   };
   // "See <next date>" from the automatic panel, possibly in another month.
   const pickDate = (iso) => {
@@ -140,6 +150,12 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
       : (slot && hourOf(slot)) || hours.find((h) => freeIn(h) > 0) || hours[0];
   const hourLabel = (h) => new Intl.DateTimeFormat("en-US", { hour: "numeric" }).format(new Date(2000, 0, 1, Number(h)));
   const fifo = current?.scheduling_mode === "fifo";
+  const typedTimes = (current?.custom_time_requests ?? "approval") !== "disabled";
+  const manual = !auto && typedTimes && customKind === "manual";
+  // The day's working time, for the typed-in time's hint ("9:00 AM – 5:00 PM").
+  const dayHours = board.length
+    ? `${formatSlotTime(board[0].starts_at, timezone)} – ${formatSlotTime(board[board.length - 1].ends_at, timezone)}`
+    : "";
 
   const emptyMonthMessage = (
     <div className="booking-empty">
@@ -216,8 +232,20 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
                 <input type="radio" name="booking-mode" value="custom" checked={!auto} onChange={() => switchMode("custom")} />
                 <span>
                   <strong>Choose custom time</strong>
-                  <small>Pick from the free times</small>
+                  <small>Pick a time yourself</small>
                 </span>
+              </label>
+            </div>
+          )}
+          {!fifo && !auto && typedTimes && (
+            <div className="booking-submode" role="radiogroup" aria-label="How to choose a custom time">
+              <label className={!manual ? "booking-submode-option selected" : "booking-submode-option"}>
+                <input type="radio" name="custom-kind" value="slot" checked={!manual} onChange={() => switchKind("slot")} />
+                Select available slot
+              </label>
+              <label className={manual ? "booking-submode-option selected" : "booking-submode-option"}>
+                <input type="radio" name="custom-kind" value="manual" checked={manual} onChange={() => switchKind("manual")} />
+                Request your own time
               </label>
             </div>
           )}
@@ -248,6 +276,23 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
             ) : (
               <p className="muted">Select a date to get the next available time.</p>
             )
+          ) : manual ? (
+            date ? (
+              <ManualTimePanel
+                key={`${doctorId}:${date}`}
+                doctorId={doctorId}
+                date={date}
+                timezone={timezone}
+                patientId={patientId}
+                selected={selected}
+                onSelect={onSelect}
+                approval={current?.custom_time_requests}
+                hours={dayHours}
+                minutes={current?.consultation_minutes}
+              />
+            ) : (
+              <p className="muted">Select a date to request a time.</p>
+            )
           ) : board.length === 0 ? (
             <p className="muted">No appointment times are available for this date.</p>
           ) : (
@@ -265,7 +310,7 @@ export default function DateTimePicker({ doctorId, selected, onSelect, refreshKe
                     onClick={() => setPickedHour(h)}
                   >
                     {hourLabel(h)}
-                    <small>{freeIn(h) === 0 ? "Full" : `${freeIn(h)} free`}</small>
+                    <small>{freeIn(h) === 0 ? "Fully booked" : `${freeIn(h)} free`}</small>
                   </button>
                 ))}
               </div>

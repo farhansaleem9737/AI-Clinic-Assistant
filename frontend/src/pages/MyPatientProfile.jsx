@@ -11,6 +11,7 @@ import { getErrorMessage } from "../services/api";
 import { getDashboardSummary } from "../services/dashboardService";
 import { completeMyPatientProfile, getMyPatientProfile } from "../services/patientService";
 import { EMPTY_PATIENT, patientPayload } from "../utils/patient";
+import { PATIENT_ACCOUNT_MIN_AGE_YEARS, accountBirthDateError, isoYearsAgo } from "../utils/validation";
 
 // Two sections at their own addresses (the sidebar links to them, D110/D111);
 // Medical Information is its own page.
@@ -47,9 +48,12 @@ function CompleteProfile({ onCreated }) {
   const [form, setForm] = useState(EMPTY_PATIENT);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Your own account: the minimum account age applies (D136); checked as typed once entered.
+  const dobError = form.date_of_birth ? accountBirthDateError(form.date_of_birth) : "";
 
   const submit = async (e) => {
     e.preventDefault();
+    if (dobError || !form.date_of_birth) return;
     setBusy(true);
     setError("");
     try {
@@ -65,9 +69,15 @@ function CompleteProfile({ onCreated }) {
       <h2 id="complete-profile-title">Complete your patient profile</h2>
       <p className="muted">We need a few details before you can book appointments.</p>
       <form className="stack" onSubmit={submit}>
-        <PatientFields values={form} onChange={setForm} identity />
+        <PatientFields
+          values={form}
+          onChange={setForm}
+          identity
+          birthMax={isoYearsAgo(PATIENT_ACCOUNT_MIN_AGE_YEARS)}
+          birthError={dobError}
+        />
         <Alert>{error}</Alert>
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={busy || Boolean(dobError)}>
           {busy ? "Saving…" : "Save"}
         </button>
       </form>

@@ -8,7 +8,13 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 from app.core.config import settings
 from app.models.patient import SexAtBirth
-from app.schemas.common import LoginEmail, VerificationCode, check_birth_date, clean_name
+from app.schemas.common import (
+    LoginEmail,
+    VerificationCode,
+    account_holder_birth_date,
+    check_birth_date,
+    clean_name,
+)
 
 
 _PHONE = re.compile(r"\+?[0-9(][0-9 ()\-.]{3,28}")
@@ -16,6 +22,11 @@ _PHONE = re.compile(r"\+?[0-9(][0-9 ()\-.]{3,28}")
 
 def _validate_dob(value: date | None) -> date | None:
     return value if value is None else check_birth_date(value)
+
+
+def _validate_own_dob(value: date | None) -> date | None:
+    """The account holder's own date of birth (D136): the minimum account age applies."""
+    return value if value is None else account_holder_birth_date(value)
 
 
 ContactMethod = Literal["phone", "sms", "email"]
@@ -75,6 +86,13 @@ class PatientCreate(_Contact):
     _dob = field_validator("date_of_birth")(_validate_dob)
 
 
+class PatientSelfCreate(PatientCreate):
+    """A patient login completing its own profile (POST /patients/me): the
+    minimum account age applies, unlike staff registration (D136)."""
+
+    _dob = field_validator("date_of_birth")(_validate_own_dob)
+
+
 class PatientUpdate(_Contact):
     """Staff edit. Omitted fields are left unchanged."""
 
@@ -103,7 +121,10 @@ class PatientSelfUpdate(_Contact):
     # any national ID as given. Never returned: reads show it masked.
     national_id: str | None = Field(default=None, max_length=30)
 
-    _dob = field_validator("date_of_birth")(_validate_dob)
+    # Only a date sent is checked, so a profile saved before D136 with an
+    # impossible date (e.g. the sign-up day) can always be corrected, and other
+    # details saved, without being blocked.
+    _dob = field_validator("date_of_birth")(_validate_own_dob)
 
     @field_validator("first_name", "last_name", "national_id", mode="before")
     @classmethod
@@ -138,7 +159,8 @@ class PatientRegistration(BaseModel):
     # Required when EMAIL_VERIFICATION_REQUIRED is on (the default).
     verification_code: VerificationCode | None = None
 
-    _dob = field_validator("date_of_birth")(_validate_dob)
+    # Self-registration and Google sign-up (GooglePatientSignup) hold their own account (D136).
+    _dob = field_validator("date_of_birth")(_validate_own_dob)
     _names = field_validator("first_name", "last_name")(clean_name)
 
     @model_validator(mode="after")

@@ -20,7 +20,10 @@ class AppointmentCreate(BaseModel):
     # D120: "auto" = the time came from GET /appointments/next-available (the
     # clinic's earliest free time, shown to the user before confirming);
     # "custom" = a free time the user chose. Both go through the same check.
-    booking_mode: Literal["auto", "custom"] = "custom"
+    # "manual" (D135) = a time the user typed, not necessarily a listed one:
+    # checked as a whole interval against the doctor's hours and every booking,
+    # and held for the doctor's approval when their policy says so.
+    booking_mode: Literal["auto", "custom", "manual"] = "custom"
 
     # Staff overrides (appointment:override, D117). Any of them takes the audited
     # override path; patients and the assistant can never use them.
@@ -149,6 +152,25 @@ class NextAvailable(BaseModel):
     free_count: int
     # When the date has nothing free: the next date (within the booking window) that does.
     next_date: date | None = None
+
+
+class TimeCheck(BaseModel):
+    """Whether a typed-in time can be booked (D135). Nothing is held: the
+    booking checks again. When it cannot, `code` and `message` say why and
+    `alternatives` are the nearest free listed times that day."""
+
+    doctor_id: uuid.UUID
+    timezone: str
+    starts_at: datetime
+    ends_at: datetime | None = None
+    consultation_minutes: int | None = None
+    available: bool
+    # The doctor approves typed-in times before they are booked.
+    requires_approval: bool = False
+    queue_position: int | None = None
+    code: str | None = None
+    message: str | None = None
+    alternatives: list[NextAvailableSlot] = []
 
 
 class AppointmentStaffRead(AppointmentRead):

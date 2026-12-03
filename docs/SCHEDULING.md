@@ -10,7 +10,8 @@ may change anyone's. Receptionists can read it. Every change is audited
 | Setting | Default | Range |
 |---|---|---|
 | Mode | hybrid | scheduled · fifo · hybrid |
-| Consultation length | 15 min | 5–240 (10, 15, 20, 30, 45, 60 or custom) |
+| Consultation length | 20 min (D135) | 15, 20 or 30 offered; 5–240 accepted |
+| Custom time requests | approval | auto_accept · approval · disabled (D135) |
 | Buffer between patients | 0 min | 0–120 |
 | Accept walk-ins | yes | — |
 | Walk-in tokens per day | no limit | 1–500 |
@@ -158,7 +159,7 @@ server's earliest time and queue no. (the model never chooses a time or a number
 confirms, and the reply quotes the saved appointment.
 
 Demo data: `python -m scripts.seed_demo` gives fictional demo doctors without a policy a
-15-minute hybrid policy (09:00-17:00 = 32 times). Real doctors are never changed.
+20-minute hybrid policy (09:00-17:00 = 24 times; D135). Real doctors are never changed.
 
 Migration `e3b7c1d9f240` adds the nullable `booking_mode` column and its check;
 `alembic downgrade d5e9a3c7b418` removes them (bookings are untouched).
@@ -173,3 +174,42 @@ Rollback: `alembic downgrade a9c4e2f7b310` (after downgrading any later revision
 refuses while an active double booking exists (it would break the restored constraint);
 cancel or move those first. Policies and queue data are dropped. Appointments are not
 touched.
+
+## Request your own time (D135)
+
+"Choose custom time" has two sub-options: **Select available slot** (the listed times,
+`booking_mode: "custom"`) and **Request your own time**: any 5-minute start the patient
+types (`booking_mode: "manual"`). Only one way is active at a time; switching clears the
+other way's choice.
+
+`GET /appointments/time-check?doctor_id=&starts_at=[&patient_id=]` checks the whole
+interval (start + the doctor's length) against working hours on that date (custom hours,
+extra availability, breaks, leave, holidays, blocks), notice, horizon, and every active
+appointment of the doctor and the patient, by **interval overlap**, not equal starts
+(a 10:10-10:30 booking makes 10:00 and 10:20 unavailable; 10:40 stays free). It returns
+the end time, whether approval is needed, the estimated queue no., or a `code`/`message`
+and the nearest free listed times. Nothing is reserved. `POST /appointments/` with
+`"manual"` re-checks under the booking locks; the EXCLUDE constraint stays the final guard.
+
+The doctor's `custom_time_requests` setting decides what happens:
+
+| Setting | Result |
+|---|---|
+| `approval` (default) | status `requested`; doctor and front desk are notified; the time is held |
+| `auto_accept` | booked (`scheduled`) at once |
+| `disabled` | refused (`CUSTOM_TIME_DISABLED`); the UI hides the option |
+
+Front-desk staff (`appointment:manage`) are never held for approval. Approval is
+`requested → scheduled` (the doctor or the front desk), which re-checks the working hours
+under the doctor's lock; declining is a cancellation. A request nobody decides on within
+`CUSTOM_TIME_REQUEST_TTL_HOURS` (default 24) or before it starts **lapses**: it stops
+counting as busy at once, and is cancelled (patient notified) the next time anyone books
+with that doctor or patient, and by the reminder run.
+
+Migration `b8e4d2f6a913` adds `doctor_scheduling_policies.custom_time_requests` (default
+`'approval'`) and allows `booking_mode = 'manual'`. Rollback: `alembic downgrade
+a3f7c9e1d264` (refused while manual bookings exist).
+
+**Default length 20 minutes (D135).** New policies, new weekly hours and extra-availability
+slots default to 20 minutes (`DEFAULT_SLOT_MINUTES=20`). Saved policies, saved weekly
+hours and every existing appointment keep their own lengths.

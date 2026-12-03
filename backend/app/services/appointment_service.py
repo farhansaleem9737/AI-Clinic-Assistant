@@ -11,7 +11,7 @@ Every rule lives here, not in the router:
 import logging
 import uuid
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
@@ -30,12 +30,13 @@ from app.models.appointment import (
     AppointmentStatus,
     AppointmentStatusHistory,
     CancellationReason,
+    request_lapsed,
     upcoming_condition,
 )
 from app.models.department import Department
 from app.models.doctor import Doctor
 from app.models.patient import Patient
-from app.models.scheduling import QueueEntry, SchedulingMode
+from app.models.scheduling import CUSTOM_TIME_APPROVAL, CUSTOM_TIME_DISABLED, QueueEntry, SchedulingMode
 from app.models.stored_file import StoredFile
 from app.models.user import User
 from app.schemas.appointment import AppointmentCreate, AppointmentUpdate, Reschedule, StatusChange
@@ -472,7 +473,7 @@ async def queue_position(
         .select_from(Appointment)
         .where(
             Appointment.doctor_id == doctor_id,
-            Appointment.status.in_(ACTIVE_STATUSES),
+            availability_service.holds_time(),
             Appointment.starts_at >= start,
             Appointment.starts_at < end,
             earlier,
@@ -577,6 +578,244 @@ async def next_available(
         free_count=len(free),
         next_date=next_date,
     )
+
+
+# ---- a time the patient types themselves (D135) ----------------------------------------
+
+# How many free times near a refused one are suggested instead.
+ALTERNATIVES = 4
+
+
+def _local_day(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    return datetime.combine(day, time.min, tzinfo=tz), datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz)
+
+
+async def _manual_interval(
+    db: AsyncSession,
+    principal: Principal,
+    doctor_id: uuid.UUID,
+    starts_at: datetime,
+    policy,
+    *,
+    patient_id: uuid.UUID | None,
+    exclude_id: uuid.UUID | None = None,
+) -> tuple[availability_service.Slot, ZoneInfo]:
+    """The full appointment a typed-in time would be, checked against every
+    rule a listed time obeys: the doctor's working hours on that date (custom
+    hours, extra availability, breaks, leave, holidays, blocks), the doctor's
+    appointment length, the booking notice and horizon, and every existing
+    appointment of the doctor and the patient, compared as whole intervals
+    (a 10:10-10:30 booking makes both 10:00 and 10:20 unavailable).
+
+    It need not be one of the listed times: any 5-minute mark. Raises a
+    BusinessRuleError / ConflictError whose code says what is wrong."""
+    if policy.custom_time_requests == CUSTOM_TIME_DISABLED and not principal.has(Perm.appointment_manage):
+        raise BusinessRuleError(
+            "This doctor does not accept requested times. Please choose one of the available times.",
+            code="CUSTOM_TIME_DISABLED",
+        )
+    if policy.mode is SchedulingMode.fifo and not principal.has(Perm.appointment_create):
+        raise BusinessRuleError(
+            "This doctor sees patients in arrival order: ask for a token for the day instead", code="FIFO_ONLY"
+        )
+    bookable = await availability_service.bookable_doctor(db, doctor_id)
+    tz = bookable.timezone
+    local = starts_at.astimezone(tz)
+    if local.minute % 5 or local.second or local.microsecond:
+        raise BusinessRuleError("Choose a time on a 5-minute mark, such as 10:05 or 10:10.", code="INVALID_CUSTOM_TIME")
+    day = local.date()
+    window = _local_day(day, tz)
+    templates, exceptions = await availability_service._schedule_rules(db, doctor_id, day, day, *window)
+    timing = availability_service.timing_of(await availability_service.scheduling_policy(db, doctor_id))
+    minutes = timing.minutes if timing else availability_service.slot_minutes_on(templates, day)
+    slot = availability_service.Slot(starts_at.astimezone(UTC), (starts_at + timedelta(minutes=minutes)).astimezone(UTC))
+
+    now = clock.utcnow()
+    if starts_at < now:
+        raise BusinessRuleError("That time has already passed. Please choose a later time.", code="TIME_IN_PAST")
+    if starts_at < now + booking_lead(principal):
+        notice = settings.booking_min_lead_minutes
+        raise BusinessRuleError(
+            f"Online bookings need at least {notice} minutes' notice. Please choose a later time.", code="TIME_TOO_SOON"
+        )
+    if starts_at > now + timedelta(days=settings.booking_max_advance_days):
+        raise BusinessRuleError(
+            f"Appointments can be booked up to {settings.booking_max_advance_days} days ahead.", code="TIME_OUT_OF_RANGE"
+        )
+    windows = availability_service.working_windows(templates, exceptions, tz, day)
+    if not any(a <= slot.starts_at and slot.ends_at <= b for a, b in windows):
+        hours = ", ".join(f"{a.astimezone(tz):%H:%M}-{b.astimezone(tz):%H:%M}" for a, b in windows)
+        message = (
+            f"A {minutes}-minute appointment at that time would fall outside the doctor's working hours"
+            + (f" ({hours})." if hours else ": the doctor is not working that day.")
+        )
+        raise ConflictError(message, code="OUTSIDE_WORKING_HOURS")
+
+    busy = select(Appointment.id).where(
+        Appointment.doctor_id == doctor_id,
+        availability_service.holds_time(now),
+        Appointment.starts_at < slot.ends_at,
+        Appointment.ends_at > slot.starts_at,
+    )
+    if exclude_id is not None:
+        busy = busy.where(Appointment.id != exclude_id)
+    if await db.scalar(busy.limit(1)) is not None:
+        raise ConflictError(
+            f"A {minutes}-minute appointment at that time would overlap another booking.", code="SLOT_TAKEN"
+        )
+    if patient_id is not None:
+        own = select(Appointment.id).where(
+            Appointment.patient_id == patient_id,
+            availability_service.holds_time(now),
+            Appointment.starts_at < slot.ends_at,
+            Appointment.ends_at > slot.starts_at,
+        )
+        if exclude_id is not None:
+            own = own.where(Appointment.id != exclude_id)
+        if await db.scalar(own.limit(1)) is not None:
+            raise ConflictError("The patient already has an appointment at that time", code="PATIENT_DOUBLE_BOOKED")
+    return slot, tz
+
+
+def _needs_approval(principal: Principal, policy) -> bool:
+    """A typed-in time waits for the doctor unless the doctor accepts them
+    automatically, or the person booking may approve it themselves (staff)."""
+    return policy.custom_time_requests == CUSTOM_TIME_APPROVAL and not principal.has(Perm.appointment_manage)
+
+
+async def _alternatives(
+    db: AsyncSession, principal: Principal, doctor_id: uuid.UUID, starts_at: datetime, patient_id: uuid.UUID | None
+) -> list[availability_service.Slot]:
+    """The free listed times closest to a refused one, on the same local date."""
+    try:
+        bookable = await availability_service.bookable_doctor(db, doctor_id)
+        day = starts_at.astimezone(bookable.timezone).date()
+        _, free = await availability_service.available_slots(
+            db, doctor_id, day, day, now=clock.utcnow(), min_lead=booking_lead(principal)
+        )
+    except (BusinessRuleError, NotFoundError):
+        return []
+    if patient_id is not None and free:
+        start, end = _local_day(day, bookable.timezone)
+        own = (
+            await db.execute(
+                select(Appointment.starts_at, Appointment.ends_at).where(
+                    Appointment.patient_id == patient_id,
+                    availability_service.holds_time(),
+                    Appointment.starts_at < end,
+                    Appointment.ends_at > start,
+                )
+            )
+        ).all()
+        free = [f for f in free if not any(a < f.ends_at and f.starts_at < b for a, b in own)]
+    nearest = sorted(free, key=lambda f: abs((f.starts_at - starts_at).total_seconds()))[:ALTERNATIVES]
+    return sorted(nearest)
+
+
+def _slots_json(slots: list[availability_service.Slot]) -> list[dict]:
+    return [{"starts_at": s.starts_at.isoformat(), "ends_at": s.ends_at.isoformat()} for s in slots]
+
+
+@dataclass(frozen=True)
+class TimeCheck:
+    doctor_id: uuid.UUID
+    timezone: str
+    starts_at: datetime
+    ends_at: datetime | None
+    consultation_minutes: int | None
+    available: bool
+    requires_approval: bool
+    code: str | None
+    message: str | None
+    alternatives: list[availability_service.Slot]
+    queue_position: int | None
+
+
+async def check_time(
+    db: AsyncSession, principal: Principal, doctor_id: uuid.UUID, starts_at: datetime, *, patient_id: uuid.UUID | None
+) -> TimeCheck:
+    """Whether a typed-in time can be booked (D135), with what it would be: its
+    end, whether the doctor must approve it, its estimated place in the day,
+    or why not and the nearest free times. Reserves nothing; the booking
+    checks again under the booking locks."""
+    policy = await scheduling_service.effective_policy(db, doctor_id)
+    bookable = await availability_service.bookable_doctor(db, doctor_id)
+    tz = bookable.timezone
+    try:
+        slot, tz = await _manual_interval(db, principal, doctor_id, starts_at, policy, patient_id=patient_id)
+    except (BusinessRuleError, ConflictError) as exc:
+        alternatives = (
+            []
+            if exc.code in ("CUSTOM_TIME_DISABLED", "FIFO_ONLY")
+            else await _alternatives(db, principal, doctor_id, starts_at, patient_id)
+        )
+        return TimeCheck(
+            doctor_id=doctor_id, timezone=str(tz), starts_at=starts_at, ends_at=None, consultation_minutes=None,
+            available=False, requires_approval=False, code=exc.code, message=exc.message,
+            alternatives=alternatives, queue_position=None,
+        )
+    return TimeCheck(
+        doctor_id=doctor_id,
+        timezone=str(tz),
+        starts_at=slot.starts_at,
+        ends_at=slot.ends_at,
+        consultation_minutes=int((slot.ends_at - slot.starts_at).total_seconds() // 60),
+        available=True,
+        requires_approval=_needs_approval(principal, policy),
+        code=None,
+        message=None,
+        alternatives=[],
+        queue_position=await queue_position(db, doctor_id, slot.starts_at, tz),
+    )
+
+
+async def expire_lapsed_requests(
+    db: AsyncSession,
+    *,
+    doctor_id: uuid.UUID | None = None,
+    patient_id: uuid.UUID | None = None,
+    exclude_id: uuid.UUID | None = None,
+) -> int:
+    """Cancel requested times nobody approved in time (D135), so they stop
+    holding the time. Called under the booking locks before a time is checked
+    and claimed, and by the reminder run for everyone. The patient is told."""
+    now = clock.utcnow()
+    query = select(Appointment).where(
+        request_lapsed(now, timedelta(hours=settings.custom_time_request_ttl_hours))
+    )
+    scope = [c for c in (
+        Appointment.doctor_id == doctor_id if doctor_id else None,
+        Appointment.patient_id == patient_id if patient_id else None,
+    ) if c is not None]
+    if scope:
+        query = query.where(or_(*scope))
+    if exclude_id is not None:
+        query = query.where(Appointment.id != exclude_id)
+    lapsed = (await db.scalars(query.with_for_update(skip_locked=True))).all()
+    for appt in lapsed:
+        appt.status = S.cancelled
+        appt.cancellation_reason = CancellationReason.clinic_decision
+        appt.cancellation_note = "The requested time was not approved in time"
+        appt.cancelled_at = now
+        _record(db, appt, S.requested, S.cancelled, None, "Requested time not approved in time; released")
+        patient_user = await _patient_user(db, appt.patient_id)
+        if patient_user is not None:
+            _, tz = await _doctor_user_and_tz(db, appt.doctor_id)
+            await notification_service.notify_optional(
+                db,
+                [patient_user],
+                type="appointment_request_expired",
+                title="Requested time not confirmed",
+                message=(
+                    f"Your requested time on {notification_service.when(appt.starts_at, tz)} was not approved in time. "
+                    "Please book another time."
+                ),
+                link=f"/appointments/{appt.id}",
+            )
+    if lapsed:
+        await db.flush()
+        logger.info("appointment_requests_expired", extra={"count": len(lapsed)})
+    return len(lapsed)
 
 
 # ---- booking ------------------------------------------------------------------------
@@ -835,9 +1074,20 @@ async def book(
             "This doctor sees patients in arrival order: ask for a token for the day instead", code="FIFO_ONLY"
         )
     await _serialize_bookings(db, data.doctor_id, patient.id)
+    # Requested times nobody approved in time give their time back first (D135).
+    await expire_lapsed_requests(db, doctor_id=data.doctor_id, patient_id=patient.id)
     lane = 0
+    pending = False
     if data.is_override:
         slot, lane = await _override_slot(db, data, policy)
+    elif data.booking_mode == "manual":
+        try:
+            slot, _ = await _manual_interval(db, principal, data.doctor_id, data.starts_at, policy, patient_id=patient.id)
+        except ConflictError as exc:
+            # Never moves or overrides anyone: say why, and offer the nearest free times.
+            alternatives = await _alternatives(db, principal, data.doctor_id, data.starts_at, patient.id)
+            raise ConflictError(exc.message, code=exc.code, details={"alternatives": _slots_json(alternatives)}) from exc
+        pending = _needs_approval(principal, policy)
     else:
         try:
             slot = await _find_free_slot(db, principal, data.doctor_id, data.starts_at)
@@ -867,10 +1117,22 @@ async def book(
         idempotency_key=idempotency_key,
         booking_mode="override" if data.is_override else data.booking_mode,
     )
+    if pending:
+        appt.status = S.requested
     if data.is_override:
         appt.capacity_lane = lane
         appt.override_reason = data.override_reason
     await _flush_or_conflict(db)
+    if pending:
+        # Held for the doctor's decision (or until it lapses), not yet scheduled.
+        _record(db, appt, None, S.requested, principal.user_id, "Requested time; awaiting the doctor's approval")
+        await _notify_request(db, appt, principal)
+        await db.commit()
+        logger.info(
+            "appointment_requested",
+            extra={"appointment_id": str(appt.id), "doctor_id": str(appt.doctor_id), "by": str(principal.user_id)},
+        )
+        return await get_view(db, principal, appt.id), False
     _record_booking(db, appt, principal)
     if data.is_override:
         audit_service.record(
@@ -918,6 +1180,20 @@ async def _notify_doctor_of_booking(db: AsyncSession, appt: Appointment, princip
         type="appointment_booked",
         title="New appointment",
         message=f"An appointment was booked for {notification_service.when(appt.starts_at, tz)}.",
+        link=f"/appointments/{appt.id}",
+    )
+
+
+async def _notify_request(db: AsyncSession, appt: Appointment, principal: Principal) -> None:
+    """A requested time awaits a decision: the doctor and the front desk hear about it (D135)."""
+    doctor_user, tz = await _doctor_user_and_tz(db, appt.doctor_id)
+    desk = await notification_service.with_role(db, RoleCode.receptionist)
+    notification_service.notify(
+        db,
+        [u for u in dict.fromkeys((doctor_user, *desk)) if u != principal.user_id],
+        type="appointment_requested",
+        title="Requested time awaiting approval",
+        message=f"A patient asked for {notification_service.when(appt.starts_at, tz)}. Approve or decline the request.",
         link=f"/appointments/{appt.id}",
     )
 
@@ -1032,6 +1308,41 @@ def _cancel(ctx: Context, reason: CancellationReason, note: str | None) -> None:
     appt.cancelled_by_user_id = ctx.principal.user_id
 
 
+async def _ensure_request_still_bookable(db: AsyncSession, ctx: Context) -> None:
+    """Approving a requested time (D135) re-checks it under the doctor's booking
+    lock: still awaiting approval in time, still in the future, still inside the
+    doctor's working hours (leave or new hours may have arrived since). Its time
+    is held by the overlap constraint, so nobody can have taken it meanwhile."""
+    appt = ctx.appointment
+    await _serialize_bookings(db, appt.doctor_id, appt.patient_id)
+    ttl = timedelta(hours=settings.custom_time_request_ttl_hours)
+    if appt.starts_at <= ctx.now or appt.created_at <= ctx.now - ttl:
+        raise ConflictError("This request has lapsed and its time was released. Ask the patient to book again.", code="REQUEST_EXPIRED")
+    day = appt.starts_at.astimezone(ctx.timezone).date()
+    templates, exceptions = await availability_service._schedule_rules(db, appt.doctor_id, day, day, *_local_day(day, ctx.timezone))
+    windows = availability_service.working_windows(templates, exceptions, ctx.timezone, day)
+    if not any(a <= appt.starts_at and appt.ends_at <= b for a, b in windows):
+        raise ConflictError(
+            "This time is no longer inside the doctor's working hours. Decline the request or reschedule it.",
+            code="OUTSIDE_WORKING_HOURS",
+        )
+
+
+async def _notify_request_approved(db: AsyncSession, ctx: Context) -> None:
+    appt = ctx.appointment
+    patient_user = await _patient_user(db, appt.patient_id)
+    if patient_user is None or patient_user == ctx.principal.user_id:
+        return
+    await notification_service.notify_optional(
+        db,
+        [patient_user],
+        type="appointment_request_approved",
+        title="Requested time approved",
+        message=f"Your requested time on {notification_service.when(appt.starts_at, ctx.timezone)} is booked.",
+        link=f"/appointments/{appt.id}",
+    )
+
+
 async def change_status(
     db: AsyncSession, principal: Principal, appointment_id: uuid.UUID, change: StatusChange
 ) -> AppointmentView:
@@ -1040,6 +1351,9 @@ async def change_status(
     appointment_state.authorize_transition(ctx, change.status)
 
     previous = appt.status
+    approving = previous is S.requested and change.status is S.scheduled
+    if approving:
+        await _ensure_request_still_bookable(db, ctx)
     # The day's queue follows the appointment (D117): check-in issues a token, and only
     # one consultation per doctor can be in progress.
     from app.services import queue_service
@@ -1049,6 +1363,10 @@ async def change_status(
         _cancel(ctx, change.cancellation_reason, change.note)
         await _notify_cancellation(db, ctx)
         await email_outbox_service.appointment_email(db, appt, "appointment_cancelled", actor=principal.user_id)
+    elif approving:
+        appt.status = change.status
+        await _notify_request_approved(db, ctx)
+        await email_outbox_service.appointment_email(db, appt, "appointment_booked", actor=principal.user_id)
     else:
         appt.status = change.status
         await _notify_status(db, ctx, change.status)
@@ -1080,6 +1398,7 @@ async def reschedule(
     doctor_id = data.doctor_id or old.doctor_id
     access.ensure_delegated_doctor(principal, doctor_id)
     await _serialize_bookings(db, doctor_id, old.patient_id)
+    await expire_lapsed_requests(db, doctor_id=doctor_id, patient_id=old.patient_id, exclude_id=old.id)
     # The old appointment's own time does not count as busy: moving it by
     # fifteen minutes within its current slot is allowed.
     slot = await _find_free_slot(db, principal, doctor_id, data.starts_at, exclude_appointment_id=old.id)

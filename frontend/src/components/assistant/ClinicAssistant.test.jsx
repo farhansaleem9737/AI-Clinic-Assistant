@@ -12,7 +12,7 @@ import {
   streamAssistantMessage,
   uploadAssistantDocuments,
 } from "../../services/aiService";
-import { LAUNCHER_STORAGE_KEY } from "../../utils/assistant";
+import { careLabels, LAUNCHER_STORAGE_KEY } from "../../utils/assistant";
 import ClinicAssistant from "./ClinicAssistant";
 import SafeMarkdown from "./SafeMarkdown";
 
@@ -633,7 +633,8 @@ describe("Assistant panel: screenshot design", () => {
     const [first, second] = within(list).getAllByRole("listitem");
     expect(first).toHaveTextContent("Dr. B");
     expect(first).toHaveTextContent("Neurologist · Neurology");
-    expect(first).toHaveTextContent("Sun 25 Oct 2026, 10:00 AM–10:30 AM");
+    expect(first).toHaveTextContent("Sun 25 Oct 2026");
+    expect(first).toHaveTextContent("10:00 AM – 10:30 AM");
     expect(first).toHaveTextContent("Cancelled");
     expect(second).toHaveTextContent("Completed");
     expect(within(first).getByRole("link", { name: /View appointment/ })).toHaveAttribute("href", "/appointments/a-2");
@@ -826,5 +827,125 @@ describe("Conversational follow-ups (D115)", () => {
     await user.type(within(panel).getByLabelText("Message"), "hmm{Enter}");
     await within(panel).findByText(/not sure what you'd like/);
     expect(within(panel).getAllByRole("list", { name: "Doctors found" })).toHaveLength(1); // only under the first answer
+  });
+});
+
+describe("mobile layout fixes", () => {
+  it("names a specialization and department once when they are the same", () => {
+    expect(careLabels("Dermatology", "Dermatology")).toBe("Dermatology");
+    expect(careLabels("dermatology ", "Dermatology")).toBe("dermatology");
+    expect(careLabels("Interventional Cardiology", "Cardiology")).toBe("Interventional Cardiology · Cardiology");
+    expect(careLabels(null, "Neurology")).toBe("Neurology");
+    expect(careLabels(null, undefined)).toBe("");
+  });
+
+  it("appointment cards: header with status, date and time rows, actions in their own row", async () => {
+    replyWith(
+      message("m-2", "assistant", "Here are your appointments:", {
+        results: [{
+          kind: "appointment_history", scope: "upcoming", pick: "all", total: 1,
+          items: [{ appointment_id: "a-9", doctor_id: "doc-9", doctor: "Muhammad Farhan Saleem", specialization: "Dermatology", department: "Dermatology", date: "Fri, 04 Dec 2026", start: "9:30 AM", end: "10:00 AM", status: "scheduled" }],
+        }],
+      })
+    );
+    const user = userEvent.setup();
+    render(<MemoryRouter><ClinicAssistant /></MemoryRouter>);
+    const panel = await openPanel();
+    await waitFor(() => expect(within(panel).getByText("Find a Doctor").closest("button")).toBeEnabled());
+    await user.type(within(panel).getByLabelText("Message"), "my appointments{Enter}");
+    const list = await within(panel).findByRole("list", { name: "Your appointments" });
+    const [card] = within(list).getAllByRole("listitem");
+    const who = card.querySelector(".ai-appt-who");
+    expect(who).toHaveTextContent("Muhammad Farhan Saleem");
+    expect(who).toHaveTextContent(/^Muhammad Farhan SaleemDermatology$/); // once, not "Dermatology · Dermatology"
+    expect(card.querySelector(".ai-appt-head .ai-appt-status")).toHaveTextContent("Scheduled");
+    const when = card.querySelector(".ai-appt-when");
+    expect(when.children).toHaveLength(2);
+    expect(when.children[0]).toHaveTextContent("Fri, 04 Dec 2026");
+    expect(when.children[1]).toHaveTextContent("9:30 AM – 10:00 AM");
+    const actions = card.querySelector(".ai-appt-actions");
+    expect(who.contains(within(card).getByRole("link", { name: /View appointment/ }))).toBe(false);
+    expect(within(actions).getByRole("link", { name: /View appointment/ })).toHaveAttribute("href", "/appointments/a-9");
+    expect(within(actions).getByRole("link", { name: /Doctor profile/ })).toHaveAttribute("href", "/doctors/doc-9");
+  });
+
+  it("every quick action has the same icon | text | arrow structure", async () => {
+    render(<MemoryRouter><ClinicAssistant /></MemoryRouter>);
+    const panel = await openPanel();
+    const cards = panel.querySelectorAll(".ai-quick");
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      const [icon, text, arrow, ...rest] = card.children;
+      expect(rest).toHaveLength(0);
+      expect(icon).toHaveClass("ai-quick-icon");
+      expect(text).toHaveClass("ai-quick-text");
+      expect(arrow).toHaveClass("ai-quick-arrow");
+    }
+  });
+
+  it("a new conversation shows the welcome from its top, and a touch screen does not pop the keyboard", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = (query) => ({ matches: query.includes("coarse"), media: query, addEventListener() {}, removeEventListener() {} });
+    try {
+      render(<MemoryRouter><ClinicAssistant /></MemoryRouter>);
+      const panel = await openPanel();
+      expect(panel.querySelector(".ai-messages").scrollTop).toBe(0);
+      expect(within(panel).getByLabelText("Message")).not.toHaveFocus();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("while an answer streams, a reader who scrolled up is not pulled back down", async () => {
+    let push;
+    streamAssistantMessage.mockImplementation(
+      (data, { onDelta }) =>
+        new Promise((resolve) => {
+          push = onDelta;
+          setTimeout(() => resolve({
+            conversation: { id: "c-1", title: "x", created_at: "", updated_at: "" },
+            user_message: message("m-1", "user", data.text),
+            assistant_message: message("m-2", "assistant", "done"),
+          }), 10_000);
+        })
+    );
+    const user = userEvent.setup();
+    render(<MemoryRouter><ClinicAssistant /></MemoryRouter>);
+    const panel = await openPanel();
+    await waitFor(() => expect(within(panel).getByText("Find a Doctor").closest("button")).toBeEnabled());
+    const list = panel.querySelector(".ai-messages");
+    const scrollTo = vi.fn();
+    list.scrollTo = scrollTo;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 2000 });
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 500 });
+    await user.type(within(panel).getByLabelText("Message"), "hello{Enter}");
+    await waitFor(() => expect(push).toBeDefined());
+    act(() => push("First part. "));
+    // The reader scrolls up to re-read.
+    list.scrollTop = 200;
+    fireEvent.scroll(list);
+    scrollTo.mockClear();
+    act(() => push("More text arrives."));
+    expect(scrollTo).not.toHaveBeenCalled();
+    // Back at the bottom: following again.
+    list.scrollTop = 1500;
+    fireEvent.scroll(list);
+    act(() => push(" And more."));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 2000 });
+  });
+
+  it("the launcher stays on screen when the page was briefly zoomed out (innerHeight larger than the screen)", () => {
+    const root = document.documentElement;
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight");
+    Object.defineProperty(root, "clientHeight", { configurable: true, value: 640 });
+    window.innerHeight = 879;
+    try {
+      render(<MemoryRouter><ClinicAssistant /></MemoryRouter>);
+      expect(parseFloat(launcher().style.top) + parseFloat(launcher().style.height)).toBeLessThanOrEqual(640);
+    } finally {
+      delete root.clientHeight;
+      if (height) Object.defineProperty(Element.prototype, "clientHeight", height);
+      window.innerHeight = 800;
+    }
   });
 });

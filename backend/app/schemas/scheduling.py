@@ -11,19 +11,26 @@ from app.models.scheduling import QueueKind, QueueState, SchedulingMode
 # The lengths the doctor's settings offer (D120). A length saved earlier
 # outside these (5-240) keeps working and is shown as the current value.
 STANDARD_DURATIONS = (15, 20, 30)
+# The length a new policy starts with (D135).
+DEFAULT_CONSULTATION_MINUTES = 20
+
+CustomTimeRequests = Literal["auto_accept", "approval", "disabled"]
 
 
 class SchedulingPolicyWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: SchedulingMode = SchedulingMode.hybrid
-    consultation_minutes: int = Field(default=15, ge=5, le=240)
+    consultation_minutes: int = Field(default=DEFAULT_CONSULTATION_MINUTES, ge=5, le=240)
     buffer_minutes: int = Field(default=0, ge=0, le=120)
     accept_walk_ins: bool = True
     walk_in_capacity: int | None = Field(default=None, ge=1, le=500)
     late_grace_minutes: int = Field(default=10, ge=0, le=120)
     max_overbook: int = Field(default=1, ge=0, le=5)
     allow_receptionist_overrides: bool = True
+    # A time the patient types themselves (D135): booked at once when free,
+    # held for the doctor's approval (default), or not offered.
+    custom_time_requests: CustomTimeRequests = "approval"
 
 
 class SchedulingPolicyRead(SchedulingPolicyWrite):

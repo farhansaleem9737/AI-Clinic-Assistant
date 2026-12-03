@@ -17,7 +17,7 @@ class ScheduleTemplateCreate(BaseModel):
     weekday: int = Field(ge=0, le=6, description="Monday = 0 … Sunday = 6")
     start_time: time = Field(description="Local wall-clock time in the doctor's department timezone")
     end_time: time
-    slot_minutes: int = Field(default=30, ge=5, le=240)
+    slot_minutes: int = Field(default=20, ge=5, le=240)
     valid_from: date
     valid_until: date | None = None
 
@@ -118,6 +118,8 @@ class PublicAvailabilityRead(BaseModel):
     scheduling_mode: str = "hybrid"
     consultation_minutes: int | None = None
     accepts_walk_ins: bool = True
+    # Typed-in times (D135): "auto_accept", "approval" or "disabled".
+    custom_time_requests: str = "approval"
 
 
 # ---- the doctor's "My Schedule" page (D78) ------------------------------------------

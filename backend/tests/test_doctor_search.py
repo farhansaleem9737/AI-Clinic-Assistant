@@ -151,16 +151,21 @@ async def test_global_search_finds_the_doctor_with_department(client, sarah, aut
     patient = await auth_headers(RoleCode.patient)
     body = (await client.get(SEARCH, params={"q": "dr sarah khan"}, headers=patient)).json()
     assert body["doctors"] == [
-        {"id": str(sarah.id), "name": "Dr. Sarah Khan", "specialization": "Cardiologist", "department_name": "Search Cardiology"}
+        # photo_url: the header shows the doctor's photo next to the name (GlobalSearch.jsx).
+        {"id": str(sarah.id), "name": "Dr. Sarah Khan", "specialization": "Cardiologist", "department_name": "Search Cardiology", "photo_url": None}
     ]
 
 
-async def test_appointment_search_finds_the_doctor_however_written(client, clinic):
+async def test_appointment_search_finds_the_doctor_however_written(client, clinic, auth_headers):
     alice = await clinic.headers_for(clinic.patient_a.user_id)
     starts = clinic.slot(2, "10:00").isoformat().replace("+00:00", "Z")
     booked = await client.post("/api/v1/appointments/", json={"doctor_id": str(clinic.doctor_a.id), "starts_at": starts}, headers=alice)
     assert booked.status_code == 201, booked.text
-    reception = await clinic.headers_for(clinic.receptionist.id)
+    # Appointments are searchable with appointment:read_any + user:read only (D119: clinic
+    # oversight, i.e. an administrator); the front desk does not get that section.
+    admin = await auth_headers(RoleCode.admin)
     for q in ("dr. alpha", "Doctor   ALPHA", "alpha"):  # the fixture's doctor is "Doctor Alpha"
-        body = (await client.get(SEARCH, params={"q": q}, headers=reception)).json()
+        body = (await client.get(SEARCH, params={"q": q}, headers=admin)).json()
         assert len(body["appointments"]) == 1, q
+    reception = await clinic.headers_for(clinic.receptionist.id)
+    assert (await client.get(SEARCH, params={"q": "alpha"}, headers=reception)).json()["appointments"] is None

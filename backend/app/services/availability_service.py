@@ -147,7 +147,8 @@ def working_slots(
     for e in exceptions:
         start, end = e.starts_at.astimezone(tz), e.ends_at.astimezone(tz)
         if e.kind is ExceptionKind.extra_availability:
-            minutes = timing.minutes if timing else settings.default_slot_minutes
+            # Without a policy: the doctor's own weekly slot length (the global default only with no hours at all).
+            minutes = timing.minutes if timing else slot_minutes_on(templates, start.date())
             slots.extend(slice_window(start, end, minutes, timing.step if timing else None))
         elif e.kind is ExceptionKind.custom_hours:
             minutes = timing.minutes if timing else slot_minutes_on(templates, start.date())
@@ -165,6 +166,15 @@ def working_windows(
 
 
 # ---- database-backed -----------------------------------------------------------
+
+
+def holds_time(now: datetime | None = None):
+    """SQL condition: an appointment that makes its time busy. Active, except a
+    patient's own requested time left unapproved too long (D135)."""
+    from app.core import clock
+    from app.models import appointment
+
+    return appointment.holds_time(now or clock.utcnow(), timedelta(hours=settings.custom_time_request_ttl_hours))
 
 
 async def scheduling_policy(db: AsyncSession, doctor_id: uuid.UUID):
@@ -208,11 +218,11 @@ async def _busy_appointments(
     db: AsyncSession, doctor_id: uuid.UUID, start: datetime, end: datetime, exclude_id: uuid.UUID | None
 ) -> list[tuple[datetime, datetime]]:
     # Imported here: appointments depend on availability, not the other way round.
-    from app.models.appointment import ACTIVE_STATUSES, Appointment
+    from app.models.appointment import Appointment
 
     query = select(Appointment.starts_at, Appointment.ends_at).where(
         Appointment.doctor_id == doctor_id,
-        Appointment.status.in_(ACTIVE_STATUSES),
+        holds_time(),
         Appointment.starts_at < end,
         Appointment.ends_at > start,
     )
@@ -512,7 +522,7 @@ async def availability_status(
     the whole list instead of several per doctor. Judged from a patient's
     point of view: the booking lead time applies.
     """
-    from app.models.appointment import ACTIVE_STATUSES, Appointment
+    from app.models.appointment import Appointment
 
     result = {doctor_id: DoctorAvailability(AvailabilityStatus.unavailable) for doctor_id in doctor_ids}
     if not doctor_ids:
@@ -565,7 +575,7 @@ async def availability_status(
     for doctor_id, starts_at, ends_at in await db.execute(
         select(Appointment.doctor_id, Appointment.starts_at, Appointment.ends_at).where(
             Appointment.doctor_id.in_(timezones),
-            Appointment.status.in_(ACTIVE_STATUSES),
+            holds_time(now),
             Appointment.starts_at < horizon,
             Appointment.ends_at > now,
         )

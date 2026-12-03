@@ -1,7 +1,7 @@
 // Rules for the patient's own personal and contact forms (D111). The backend
 // checks everything again and is the authority.
 import { COUNTRIES, dialFor } from "./locations";
-import { EMAIL_PATTERN, FULL_NAME_MAX, birthDateError, splitFullName } from "./validation";
+import { EMAIL_PATTERN, FULL_NAME_MAX, accountBirthDateError, splitFullName } from "./validation";
 
 export const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
 export const MARITAL_STATUSES = [
@@ -28,7 +28,8 @@ export function personalErrors(form) {
   if (!name) errors.full_name = "Enter your full name.";
   else if (!splitFullName(name)) errors.full_name = "Enter your first and last name.";
   else if (name.length > FULL_NAME_MAX) errors.full_name = `Use at most ${FULL_NAME_MAX} characters.`;
-  const dob = birthDateError(form.date_of_birth);
+  // The patient's own profile: the minimum account age applies (D136).
+  const dob = accountBirthDateError(form.date_of_birth);
   if (dob) errors.date_of_birth = dob;
   if (form.national_id_editing) {
     const id = nationalIdError(form.national_id.trim(), form.country);

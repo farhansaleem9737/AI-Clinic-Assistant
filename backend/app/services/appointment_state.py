@@ -92,7 +92,11 @@ _no_show = [Grant(Perm.appointment_manage, Scope.ANY), Grant(Perm.appointment_co
 _check_in = [Grant(Perm.appointment_check_in, Scope.ANY)]
 
 TRANSITIONS: dict[tuple[AppointmentStatus, AppointmentStatus], list[Grant]] = {
-    (S.requested, S.scheduled): [Grant(Perm.appointment_manage, Scope.ANY)],
+    # Approving a requested time (D135): the front desk, or the patient's doctor.
+    (S.requested, S.scheduled): [
+        Grant(Perm.appointment_manage, Scope.ANY),
+        Grant(Perm.appointment_consult, Scope.ASSIGNED),
+    ],
     (S.scheduled, S.confirmed): [
         Grant(Perm.appointment_manage, Scope.ANY),
         Grant(Perm.appointment_confirm_own, Scope.OWN),

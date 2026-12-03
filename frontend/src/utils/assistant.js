@@ -265,3 +265,21 @@ export const withoutInternalNotes = (text) =>
     .replace(new RegExp(`\\b${UUID}\\b(?:,\\s*)?`, "gi"), "")
     .replace(/\s*\(\s*[,;]?\s*\)/g, "")
     .replace(/\n{3,}/g, "\n\n");
+
+/**
+ * "Specialization · Department", with a label only once when both name the same thing
+ * ("Dermatology · Dermatology" → "Dermatology"), compared without case or extra spaces.
+ */
+export function careLabels(...labels) {
+  const seen = new Set();
+  return labels
+    .filter(Boolean)
+    .map((label) => String(label).trim().replace(/\s+/g, " "))
+    .filter((label) => {
+      const key = String(label).trim().replace(/\s+/g, " ").toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join(" · ");
+}

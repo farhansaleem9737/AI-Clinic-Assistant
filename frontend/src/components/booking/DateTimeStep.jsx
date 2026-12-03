@@ -1,9 +1,10 @@
-import { ArrowLeft, ArrowRight, Briefcase, Building2, CheckCircle2, CircleAlert, CircleDollarSign } from "lucide-react";
+import { ArrowRight, Briefcase, Building2, CheckCircle2, CircleAlert, CircleDollarSign } from "lucide-react";
 import { bookingAvailability } from "../../utils/doctors";
 import { CURRENCY, doctorName } from "../../utils/format";
 import Alert from "../Alert";
 import Avatar from "../Avatar";
 import DateTimePicker from "../doctors/DateTimePicker";
+import BookingActionBar from "./BookingActionBar";
 
 // The full-width summary of the doctor chosen in step 1. Every field comes
 // from the API; the clinic has no address on record, so the department is
@@ -79,19 +80,15 @@ export default function DateTimeStep({ doctor, slot, onSelect, notice, refreshKe
         patientId={patientId}
       />
 
-      <div className="card booking-footer-card">
-        <p className="sr-only" aria-live="polite">
-          {slot ? "A time is selected. Continue to confirm." : "Choose a date; the next available time is assigned, or choose a custom time."}
-        </p>
-        <div className="booking-actions plain">
-          <button type="button" className="secondary" onClick={onBack}>
-            <ArrowLeft size={17} aria-hidden="true" /> Back
-          </button>
-          <button type="button" disabled={!slot} onClick={onContinue}>
-            Continue <ArrowRight size={17} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
+      <BookingActionBar
+        card
+        onBack={onBack}
+        status={slot ? "A time is selected. Continue to confirm." : "Choose a date; the next available time is assigned, or choose a custom time."}
+      >
+        <button type="button" disabled={!slot} onClick={onContinue}>
+          Continue <ArrowRight size={17} aria-hidden="true" />
+        </button>
+      </BookingActionBar>
     </>
   );
 }

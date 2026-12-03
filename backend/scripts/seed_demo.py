@@ -105,7 +105,7 @@ def _weekly_hours(db: AsyncSession, doctor: Doctor, schedule: str, today: date) 
     weekdays, start, end = HOURS[schedule]
     for weekday in weekdays:
         db.add(ScheduleTemplate(doctor_id=doctor.id, weekday=weekday, start_time=start, end_time=end,
-                                slot_minutes=30, valid_from=today))
+                                slot_minutes=20, valid_from=today))
 
 
 async def _fully_booked_clinic(db: AsyncSession, doctor: Doctor, tz: ZoneInfo, today: date, by: User) -> None:
@@ -114,7 +114,7 @@ async def _fully_booked_clinic(db: AsyncSession, doctor: Doctor, tz: ZoneInfo, t
     week). A week later the next clinic is free again."""
     day = today + timedelta(days=2)
     db.add(ScheduleTemplate(doctor_id=doctor.id, weekday=day.weekday(), start_time=time(10, 0), end_time=time(11, 0),
-                            slot_minutes=30, valid_from=today))
+                            slot_minutes=20, valid_from=today))
     start = datetime.combine(day, time(10, 0), tzinfo=tz)
     for index, details in enumerate(DEMO_PATIENTS):
         patient = await _demo_patient(db, *details, by)
@@ -233,8 +233,8 @@ async def seed() -> None:
             _weekly_hours(db, doctor, "full", today)
             print(f"  + Mon-Fri 09:00-17:00 for doctor {doctor.id}")
 
-        # Demo doctors book in 15-minute appointments (D120): 9:00-17:00 gives 32
-        # times a day. Only fictional demo doctors, and only when they have no
+        # Demo doctors book in 20-minute appointments (D135, the default length):
+        # 9:00-17:00 gives 24 times a day. Only fictional demo doctors, and only when they have no
         # policy yet; real doctors' schedules and settings are never touched.
         print("Scheduling policies for demo doctors that have none")
         unset = await db.scalars(
@@ -246,8 +246,8 @@ async def seed() -> None:
             )
         )
         for doctor in unset.all():
-            db.add(SchedulingPolicy(doctor_id=doctor.id, mode=SchedulingMode.hybrid, consultation_minutes=15))
-            print(f"  + 15-minute appointments for doctor {doctor.id}")
+            db.add(SchedulingPolicy(doctor_id=doctor.id, mode=SchedulingMode.hybrid, consultation_minutes=20))
+            print(f"  + 20-minute appointments for doctor {doctor.id}")
 
         await db.commit()
 

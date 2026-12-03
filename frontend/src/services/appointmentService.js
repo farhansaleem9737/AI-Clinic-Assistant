@@ -25,6 +25,14 @@ export const getNextAvailable = (doctorId, date, patientId, config = {}) =>
     ...config,
     params: { doctor_id: doctorId, date, ...(patientId ? { patient_id: patientId } : {}) },
   });
+// "Request your own time" (D135): whether a typed-in start time can be booked with
+// a doctor, the appointment it would be, and whether the doctor approves it first;
+// or why not, with the nearest free times. Reserves nothing; book with booking_mode "manual".
+export const checkTime = (doctorId, startsAt, patientId, config = {}) =>
+  api.get("/appointments/time-check", {
+    ...config,
+    params: { doctor_id: doctorId, starts_at: startsAt, ...(patientId ? { patient_id: patientId } : {}) },
+  });
 // A follow-up visit recorded as due by a date (D108): read by anyone who sees the
 // appointment, recorded by its doctor or the clinic, dismissed by them or the patient.
 export const getFollowUp = (appointmentId) => api.get(`/appointments/${appointmentId}/follow-up`);

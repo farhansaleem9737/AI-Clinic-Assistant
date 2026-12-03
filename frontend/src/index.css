@@ -773,8 +773,13 @@ button.quick-item.danger { color: var(--text); border-color: var(--border); }
 
 /* ---- Sign-in pages --------------------------------------------------------- */
 .auth { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); min-height: 100vh; }
+/* The hero is exactly one screen tall and stays put while a long form scrolls:
+   its size (and the photo's, set in % of it) no longer follows the form's
+   height, so the photo does not grow when the page's card finishes loading or
+   differs between sign-in and create account. */
 .auth-hero {
-  position: relative; overflow: hidden; display: flex; flex-direction: column;
+  position: sticky; top: 0; align-self: start; height: 100vh; height: 100dvh;
+  overflow: hidden; display: flex; flex-direction: column;
   padding: clamp(2rem, 6vh, 4.5rem) clamp(1.5rem, 4.5vw, 4.25rem) 0;
   background: linear-gradient(165deg, #e9f1fc 0%, #f7faff 42%, #e3edfa 100%);
 }
@@ -1092,6 +1097,64 @@ button.time-slot:disabled { opacity: 1; background: #eef1f5; border-color: #eef1
 
 .booking-footer-card { padding: 1rem 1.5rem; }
 .booking-actions.plain { border-top: 0; padding-top: 0; margin-top: 0; }
+
+/* Phones and tablets: Back and Continue / Confirm stay pinned to the bottom of the screen
+   while the step scrolls, so the main action is never at the end of a long
+   doctor list. position: sticky (the page scrolls the window and no ancestor
+   clips overflow): the bar sits in its normal place at the end of the step, so
+   it never covers the last doctor card or "Show more doctors", and only one
+   bar ever exists per step. Below the top bar (z 20) and the assistant.
+   Phones and portrait tablets (up to 860px, where the booking grids collapse). */
+@media (max-width: 860px) {
+  .booking-action-bar {
+    position: sticky; bottom: 0; z-index: 15;
+    margin: 0.75rem -1.5rem -1.5rem; padding: 0.7rem 1.5rem calc(0.7rem + env(safe-area-inset-bottom));
+    background: var(--surface); border-top: 1px solid var(--border);
+    box-shadow: 0 -6px 18px rgba(16, 31, 61, 0.08); border-radius: 0 0 var(--radius) var(--radius);
+  }
+  .booking-action-bar .booking-actions { border-top: 0; padding-top: 0; margin-top: 0; flex-wrap: nowrap; }
+  .booking-action-bar .booking-actions button { flex: 1; min-width: 0; min-height: 48px; }
+  .card.booking-footer-card.booking-action-bar { margin: 0 0 1rem; border-radius: var(--radius); border: 1px solid var(--border); }
+}
+@media (max-width: 640px) {
+  /* Step 1's card has 1.1rem padding here: the bar spans it edge to edge. */
+  .booking-card .booking-action-bar { margin: 0.75rem -1.1rem -1.1rem; padding-inline: 1.1rem; }
+}
+/* Short landscape phones: keep the bar compact so content keeps most of the screen. */
+@media (max-width: 960px) and (max-height: 480px) and (orientation: landscape) {
+  .booking-action-bar { position: sticky; bottom: 0; z-index: 15; background: var(--surface); padding-block: 0.45rem calc(0.45rem + env(safe-area-inset-bottom)); }
+  .booking-action-bar .booking-actions button { min-height: 42px; }
+}
+
+/* Choose custom time: a listed slot, or one the patient types (D138). */
+.booking-submode { display: inline-flex; gap: 0.25rem; padding: 0.25rem; margin: -0.25rem 0 0.9rem; border: 1px solid #e4eaf2; border-radius: 10px; background: #f7f9fc; flex-wrap: wrap; }
+.booking-submode-option { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.75rem; border-radius: 8px; font-size: 0.88rem; font-weight: 600; color: #475467; cursor: pointer; min-height: 40px; }
+.booking-submode-option input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.booking-submode-option.selected { background: #fff; color: #1677ff; box-shadow: 0 1px 3px rgba(16, 31, 61, 0.12); }
+.booking-submode-option:focus-within { outline: 2px solid #1677ff; outline-offset: 1px; }
+.manual-time { display: grid; gap: 0.7rem; }
+.manual-time p { margin: 0; }
+.manual-time-row { display: flex; gap: 1rem; align-items: flex-end; flex-wrap: wrap; }
+.manual-time-field { display: grid; gap: 0.35rem; font-weight: 600; color: var(--heading); font-size: 0.92rem; }
+.manual-time-field input { min-height: 46px; font-size: 1.05rem; min-width: 9.5rem; }
+.manual-time-facts { display: flex; gap: 1.25rem; margin: 0; flex-wrap: wrap; }
+.manual-time-facts div { display: grid; gap: 0.15rem; }
+.manual-time-facts dt { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--muted); font-size: 0.82rem; }
+.manual-time-facts dd { margin: 0; font-weight: 600; color: var(--heading); }
+.manual-time-result { display: flex; gap: 0.5rem; align-items: flex-start; border-radius: 10px; padding: 0.65rem 0.8rem; font-size: 0.92rem; }
+.manual-time-result svg { flex: none; margin-top: 0.1rem; }
+.manual-time-result.ok { background: var(--ok-bg); color: var(--ok); }
+.manual-time-result.problem { display: grid; gap: 0.6rem; background: var(--warn-bg); color: var(--heading); }
+.manual-time-result.problem > p { display: flex; gap: 0.5rem; align-items: flex-start; }
+.manual-time-result.problem > p svg { color: var(--warn); }
+.manual-time-alternatives { display: grid; gap: 0.35rem; }
+.manual-time-alternatives .time-slot { min-width: 5.5rem; }
+/* Small phones (320-400px): the two booking ways stack instead of squeezing their text. */
+@media (max-width: 400px) {
+  .booking-mode { grid-template-columns: minmax(0, 1fr); }
+  .booking-submode { display: flex; }
+  .booking-submode-option { flex: 1 1 100%; justify-content: center; }
+}
 
 @media (max-width: 1180px) {
   .doctor-summary-card .doctor-summary-main { border-right: 0; padding-right: 0; flex-basis: 100%; }
@@ -2010,7 +2073,12 @@ button.time-slot:disabled { opacity: 1; background: #eef1f5; border-color: #eef1
 .admin-dashboard { background: transparent; }
 
 @media (max-width: 760px) {
+  /* The search takes the free width: the spacer (flex: 1) used to split it in half. */
+  .topbar { gap: 0.5rem; }
+  .topbar .spacer { display: none; }
   .global-search { max-width: none; flex: 1 1 auto; min-width: 0; }
+  .topbar .menu-button { flex: none; width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .topbar .bell, .topbar .account-menu { flex: none; }
   .search-results { position: fixed; top: 3.9rem; left: 0.75rem; right: 0.75rem; max-height: min(26rem, 60vh); }
   .account-menu .who { display: none; }
 }
@@ -2391,9 +2459,49 @@ button.time-slot:disabled { opacity: 1; background: #eef1f5; border-color: #eef1
 .ai-msg-user .ai-msg-note { color: inherit; opacity: 0.85; }
 .ai-history-empty { margin-top: 1rem; }
 
+/* Quick actions: one fixed grid per card (icon | text | arrow). As a flex <button> the card
+   inherited the buttons' centred content, so a shorter text pushed its icon to the right. */
+.ai-quick {
+  display: grid; grid-template-columns: 46px minmax(0, 1fr) 18px; align-items: start; justify-content: stretch;
+  justify-items: start; column-gap: 0.75rem; padding: 0.9rem 0.85rem; width: 100%;
+}
+.ai-quick-text { padding-right: 0; align-items: flex-start; text-align: left; }
+.ai-quick-arrow { position: static; align-self: center; justify-self: end; }
+
+/* Appointment results (appointment_history): header, date/time rows, full-width actions. */
+.ai-appt-card {
+  container-type: inline-size; display: flex; flex-direction: column; gap: 0.55rem; padding: 0.7rem 0.75rem;
+  border: 1px solid #e4eaf2; border-radius: 12px; background: #fff;
+  overflow-wrap: break-word; word-break: normal; /* the bubble's "anywhere" split words mid-way */
+}
+.ai-appt-head { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "avatar who status"; align-items: start; column-gap: 0.65rem; row-gap: 0.35rem; }
+.ai-appt-head > :first-child { grid-area: avatar; }
+.ai-appt-who { grid-area: who; display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; padding-top: 0.1rem; }
+.ai-appt-who strong { color: #172b4d; font-size: 0.92rem; line-height: 1.3; }
+.ai-appt-status { grid-area: status; }
+.ai-appt-status .badge { white-space: nowrap; }
+.ai-appt-when { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; color: #172b4d; }
+.ai-appt-when .small { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; }
+.ai-appt-when svg { color: #667085; flex: none; }
+/* Side by side while both fit at their natural width, else stacked full width: never a split word. */
+.ai-appt-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding-top: 0.55rem; border-top: 1px solid #e4eaf2; }
+.ai-appt-actions .button { flex: 1 0 auto; justify-content: center; text-align: center; white-space: nowrap; min-height: 40px; padding-left: 0.65rem; padding-right: 0.65rem; }
+.ai-result-muted.ai-appt-card { background: #f7f9fc; }
+.ai-result-muted .ai-appt-who strong { color: #667085; }
+/* The card sizes to its container (container query), so the bubble around it needs a definite width. */
+.ai-msg-assistant .ai-bubble:has(.ai-appt-card) { flex: 1 1 auto; min-width: 0; }
+/* Narrow card: the status moves under the name instead of squeezing it; dates stack. */
+@container (max-width: 340px) {
+  .ai-appt-head { grid-template-columns: 40px minmax(0, 1fr); grid-template-areas: "avatar who" ". status"; }
+  .ai-appt-when { flex-direction: column; }
+}
+
 @media (max-width: 640px) {
   .ai-panel { inset: 0; width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
   .ai-quick-actions { grid-template-columns: 1fr; }
+  /* A reply that carries result cards uses the chat width; plain text keeps its bubble width. */
+  .ai-messages { padding-left: 0.75rem; padding-right: 0.75rem; }
+  .ai-msg-assistant .ai-bubble:has(.ai-appt-card) { max-width: 100%; padding: 0.6rem; }
   .ai-hero { width: 170px; height: 150px; }
   .ai-hero img { width: 118px; height: 118px; }
   .ai-welcome h3 { font-size: 1.3rem; }

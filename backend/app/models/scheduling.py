@@ -40,6 +40,11 @@ class SchedulingMode(enum.StrEnum):
     hybrid = "hybrid"
 
 
+CUSTOM_TIME_AUTO_ACCEPT = "auto_accept"
+CUSTOM_TIME_APPROVAL = "approval"
+CUSTOM_TIME_DISABLED = "disabled"
+
+
 class SchedulingPolicy(Base):
     """How one doctor runs their sessions. The doctor sets it (staff with
     schedule:manage_any may too). Saving it changes how *future* free times
@@ -56,11 +61,14 @@ class SchedulingPolicy(Base):
         CheckConstraint("late_grace_minutes BETWEEN 0 AND 120", name="late_grace_minutes_range"),
         CheckConstraint("max_overbook BETWEEN 0 AND 5", name="max_overbook_range"),
         CheckConstraint("walk_in_capacity IS NULL OR walk_in_capacity BETWEEN 1 AND 500", name="walk_in_capacity_range"),
+        CheckConstraint(
+            "custom_time_requests IN ('auto_accept', 'approval', 'disabled')", name="custom_time_requests_known"
+        ),
     )
 
     doctor_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("doctors.id", ondelete="CASCADE"), primary_key=True)
     mode: Mapped[SchedulingMode] = mapped_column(_enum(SchedulingMode, "scheduling_mode"), default=SchedulingMode.hybrid)
-    consultation_minutes: Mapped[int] = mapped_column(SmallInteger, default=15)
+    consultation_minutes: Mapped[int] = mapped_column(SmallInteger, default=20)
     buffer_minutes: Mapped[int] = mapped_column(SmallInteger, default=0)
     accept_walk_ins: Mapped[bool] = mapped_column(Boolean, default=True)
     # Walk-in tokens per day; NULL = no limit beyond the working hours.
@@ -69,6 +77,12 @@ class SchedulingPolicy(Base):
     # Extra patients staff may book into an already taken time (capacity lanes 1..max_overbook).
     max_overbook: Mapped[int] = mapped_column(SmallInteger, default=1)
     allow_receptionist_overrides: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A time the patient types themselves (not one of the listed times): booked
+    # at once when free ('auto_accept'), held for the doctor's approval
+    # ('approval', the default), or not offered ('disabled').
+    custom_time_requests: Mapped[str] = mapped_column(
+        String(16), default=CUSTOM_TIME_APPROVAL, server_default=text("'approval'")
+    )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
 

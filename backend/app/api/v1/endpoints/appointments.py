@@ -1,6 +1,7 @@
 import uuid
 from datetime import date
 
+from pydantic import AwareDatetime
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,7 @@ from app.schemas.appointment import (
     Reschedule,
     StatusChange,
     StatusHistoryRead,
+    TimeCheck,
 )
 from app.schemas.common import Page
 from app.schemas.patient import PatientSummary
@@ -216,6 +218,39 @@ async def next_available(
         booked_count=result.booked_count,
         free_count=result.free_count,
         next_date=result.next_date,
+    )
+
+
+@router.get("/time-check", response_model=TimeCheck)
+async def time_check(
+    doctor_id: uuid.UUID,
+    starts_at: AwareDatetime,
+    patient_id: uuid.UUID | None = Query(None, description="Staff: the patient being booked"),
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_any_permission(Perm.appointment_create, Perm.appointment_create_own)),
+):
+    """"Request your own time" (D135): whether a typed-in start time can be
+    booked with this doctor, the appointment it would be, whether the doctor
+    approves it first, or why not and the nearest free times. Reserves
+    nothing; book it with POST / and booking_mode "manual"."""
+    patient = None
+    if patient_id is not None or not principal.has(Perm.appointment_create):
+        patient = await appointment_service.resolve_patient(db, principal, patient_id)
+    result = await appointment_service.check_time(
+        db, principal, doctor_id, starts_at, patient_id=patient.id if patient else None
+    )
+    return TimeCheck(
+        doctor_id=result.doctor_id,
+        timezone=result.timezone,
+        starts_at=result.starts_at,
+        ends_at=result.ends_at,
+        consultation_minutes=result.consultation_minutes,
+        available=result.available,
+        requires_approval=result.requires_approval,
+        queue_position=result.queue_position,
+        code=result.code,
+        message=result.message,
+        alternatives=[NextAvailableSlot(starts_at=a.starts_at, ends_at=a.ends_at) for a in result.alternatives],
     )
 
 

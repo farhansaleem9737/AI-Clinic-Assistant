@@ -283,6 +283,26 @@ describe("shell behaviour", () => {
     expect(screen.getByRole("combobox")).toHaveAttribute("placeholder", placeholder);
   });
 
+  it.each([
+    [390, "patient", PERMISSIONS.patient, "Search doctors..."],
+    [390, "receptionist", PERMISSIONS.receptionist, "Search..."],
+    [340, "patient", PERMISSIONS.patient, "Search..."],
+  ])("on a %ipx phone the %s sees a short placeholder (the label stays complete)", (width, role, permissions, placeholder) => {
+    const original = window.matchMedia;
+    window.matchMedia = (query) => {
+      const max = Number(/max-width:\s*(\d+)px/.exec(query)?.[1]);
+      return { matches: width <= max, media: query, addEventListener() {}, removeEventListener() {} };
+    };
+    try {
+      renderShell(authAs("Someone", [role], permissions));
+      const box = screen.getByRole("combobox");
+      expect(box).toHaveAttribute("placeholder", placeholder);
+      expect(box.getAttribute("aria-label")).toMatch(/^Search .*doctors/);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it("a patient finds doctors and departments; a department keeps the doctors-page filters", async () => {
     globalSearch.mockResolvedValue({
       data: {

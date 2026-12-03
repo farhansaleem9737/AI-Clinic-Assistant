@@ -1,7 +1,8 @@
-import { ChevronRight, Clock, FileText } from "lucide-react";
+import { CalendarDays, ChevronRight, Clock, FileText } from "lucide-react";
 import { Link } from "react-router-dom";
 import Avatar from "../Avatar";
 import StatusBadge from "../StatusBadge";
+import { careLabels } from "../../utils/assistant";
 
 const nextAvailable = (iso) =>
   new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
@@ -25,7 +26,7 @@ function DoctorCards({ card, canBook }) {
                 {d.selected && <span className="badge info">Selected</span>}
               </p>
               {(d.specialization || d.department) && (
-                <p className="muted small">{[d.specialization, d.department].filter(Boolean).join(" · ")}</p>
+                <p className="muted small">{careLabels(d.specialization, d.department)}</p>
               )}
               {facts.length > 0 && <p className="muted small">{facts.join(" · ")}</p>}
               {d.next_available && (
@@ -101,24 +102,35 @@ function HistoryCards({ card }) {
   return (
     <ul className="ai-results" aria-label="Your appointments">
       {card.items.map((a) => (
-        <li key={a.appointment_id} className={`ai-result${a.status === "cancelled" || a.status === "no_show" ? " ai-result-muted" : ""}`}>
-          <Avatar name={a.doctor} role="doctor" size={40} />
-          <div className="ai-result-body">
-            <strong>{a.doctor}</strong>
-            <span className="muted small">{[a.specialization, a.department].filter(Boolean).join(" · ")}</span>
-            <span className="small">
-              <Clock size={12} aria-hidden="true" /> {a.date}, {a.start}–{a.end}
-            </span>
-            <span className="ai-result-links">
-              <Link to={`/appointments/${a.appointment_id}`}>
-                View appointment<span className="sr-only">: {a.doctor}, {a.date}</span>
-              </Link>
-              <Link to={`/doctors/${a.doctor_id}`}>
-                Doctor profile<span className="sr-only">: {a.doctor}</span>
-              </Link>
+        // Header (avatar, doctor, status), then date and time on their own rows, then a full-width
+        // action row: the links never share the narrow name column, so no word is split.
+        <li key={a.appointment_id} className={`ai-appt-card${a.status === "cancelled" || a.status === "no_show" ? " ai-result-muted" : ""}`}>
+          <div className="ai-appt-head">
+            <Avatar name={a.doctor} role="doctor" size={40} />
+            <div className="ai-appt-who">
+              <strong>{a.doctor}</strong>
+              {careLabels(a.specialization, a.department) && <span className="muted small">{careLabels(a.specialization, a.department)}</span>}
+            </div>
+            <span className="ai-appt-status">
+              <StatusBadge status={a.status} />
             </span>
           </div>
-          <StatusBadge status={a.status} />
+          <div className="ai-appt-when">
+            <span className="small">
+              <CalendarDays size={14} aria-hidden="true" /> {a.date}
+            </span>
+            <span className="small">
+              <Clock size={14} aria-hidden="true" /> {a.start} – {a.end}
+            </span>
+          </div>
+          <div className="ai-appt-actions">
+            <Link to={`/appointments/${a.appointment_id}`} className="button small">
+              View appointment<span className="sr-only">: {a.doctor}, {a.date}</span>
+            </Link>
+            <Link to={`/doctors/${a.doctor_id}`} className="button secondary small">
+              Doctor profile<span className="sr-only">: {a.doctor}</span>
+            </Link>
+          </div>
         </li>
       ))}
     </ul>

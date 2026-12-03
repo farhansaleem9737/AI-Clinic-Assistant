@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, BriefcaseMedical, CircleDollarSign, Clock, RotateCcw, Search } from "lucide-react";
+import { ArrowRight, BriefcaseMedical, CircleDollarSign, Clock, RotateCcw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useDraft } from "../../hooks/useDraft";
 import { useFetch } from "../../hooks/useFetch";
@@ -10,6 +10,7 @@ import { bookingAvailability } from "../../utils/doctors";
 import { CURRENCY, doctorName } from "../../utils/format";
 import Alert from "../Alert";
 import Avatar from "../Avatar";
+import BookingActionBar from "./BookingActionBar";
 
 const PAGE_SIZE = 9;
 const SEARCH_DELAY_MS = 300;
@@ -264,10 +265,7 @@ export default function DoctorPicker({
       )}
 
       <div role="alert">{blocked && <Alert>{blocked}</Alert>}</div>
-      <div className="booking-actions">
-        <button type="button" className="secondary" onClick={onBack}>
-          <ArrowLeft size={17} aria-hidden="true" /> Back
-        </button>
+      <BookingActionBar onBack={onBack} status={null}>
         <button
           type="button"
           disabled={!selected}
@@ -279,7 +277,7 @@ export default function DoctorPicker({
         >
           Continue <ArrowRight size={17} aria-hidden="true" />
         </button>
-      </div>
+      </BookingActionBar>
     </>
   );
 }

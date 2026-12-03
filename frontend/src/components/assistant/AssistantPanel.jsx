@@ -384,12 +384,31 @@ export default function AssistantPanel({ assistant, onClose }) {
   const fileInput = useRef(null);
 
   useEffect(() => {
-    textarea.current?.focus();
+    // On a touch screen, focusing opens the keyboard, which covers the welcome screen and
+    // scrolls it under the header: there the person taps the box when ready.
+    if (!window.matchMedia?.("(pointer: coarse)")?.matches) textarea.current?.focus();
   }, []);
+  // Follow new text only while the reader is at the bottom: scrolling up to re-read a
+  // streaming answer must not be yanked back down. A new message always brings it into view.
+  const pinned = useRef(true);
+  const shown = useRef(messages.length);
   const lastLength = messages.at(-1)?.content?.length ?? 0;
   useEffect(() => {
-    list.current?.scrollTo?.({ top: list.current.scrollHeight });
+    const el = list.current;
+    if (!el) return;
+    if (messages.length === 0) {
+      el.scrollTop = 0; // a new conversation: the welcome starts at its top
+      pinned.current = true;
+    } else {
+      if (messages.length !== shown.current) pinned.current = true;
+      if (pinned.current) el.scrollTo?.({ top: el.scrollHeight });
+    }
+    shown.current = messages.length;
   }, [messages.length, lastLength, failure]);
+  const onListScroll = () => {
+    const el = list.current;
+    if (el) pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
 
   const configured = status?.configured;
   const documentsEnabled = Boolean(status?.documents_enabled);
@@ -471,7 +490,7 @@ export default function AssistantPanel({ assistant, onClose }) {
           }}
         />
       ) : (
-        <div className="ai-messages" ref={list}>
+        <div className="ai-messages" ref={list} onScroll={onListScroll}>
           {messages.length === 0 ? (
             <Welcome status={status} sending={sending} onAction={(prompt) => send(prompt)} />
           ) : (

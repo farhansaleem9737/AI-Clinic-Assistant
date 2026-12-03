@@ -97,6 +97,13 @@ export default function Doctors() {
   const doctors = data?.items ?? [];
   const total = data?.total ?? 0;
   const filtersKey = JSON.stringify(state.filters);
+  const filtered = Object.values(state.filters).some((v) => (Array.isArray(v) ? v.length > 0 : Boolean(v)));
+  // A failed request has no count: "0 doctors found" would claim the clinic has none.
+  const heading = loading
+    ? "Searching…"
+    : error
+      ? "Doctors could not be loaded"
+      : `${total} ${total === 1 ? "doctor" : "doctors"} found`;
 
   return (
     <div className="doctors-page">
@@ -127,7 +134,7 @@ export default function Doctors() {
       />
 
       <div className="doctors-toolbar">
-        <h2 aria-live="polite">{loading ? "Searching…" : `${total} ${total === 1 ? "doctor" : "doctors"} found`}</h2>
+        <h2 aria-live="polite">{heading}</h2>
         <label className="sort">
           Sort by
           <select value={state.sort} onChange={(e) => update({ sort: e.target.value, page: 1 })}>
@@ -162,7 +169,8 @@ export default function Doctors() {
 
       {error ? (
         <div className="card">
-          <Alert>{error}</Alert>
+          {/* "Try again" re-asks for the same filters and page (one request, shared with any other caller). */}
+          <Alert>Unable to load doctors. Please try again.</Alert>
           <button type="button" onClick={() => setAttempt((n) => n + 1)}>
             Try again
           </button>
@@ -175,16 +183,20 @@ export default function Doctors() {
         </div>
       ) : doctors.length === 0 ? (
         <div className="card">
-          <EmptyState
-            icon={SearchX}
-            action={
-              <button type="button" className="secondary" onClick={() => update({ filters: EMPTY_FILTERS, page: 1 })}>
-                Clear filters
-              </button>
-            }
-          >
-            No doctors found. Try a different search or fewer filters.
-          </EmptyState>
+          {filtered ? (
+            <EmptyState
+              icon={SearchX}
+              action={
+                <button type="button" className="secondary" onClick={() => update({ filters: EMPTY_FILTERS, page: 1 })}>
+                  Clear filters
+                </button>
+              }
+            >
+              No doctors match your filters.
+            </EmptyState>
+          ) : (
+            <EmptyState icon={SearchX}>No doctors are listed yet. Please check back later.</EmptyState>
+          )}
         </div>
       ) : (
         <div className={`doctor-results ${state.view}`} aria-busy={loading}>

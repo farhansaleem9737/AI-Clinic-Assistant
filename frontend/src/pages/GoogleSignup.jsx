@@ -10,6 +10,7 @@ import { HOME_PATH } from "../routes/navigation";
 import { getPublicDepartments } from "../services/departmentService";
 import { getGoogleSignup, googleSignup } from "../services/googleAuthService";
 import {
+  accountBirthDateError,
   ADULT_AGE_YEARS,
   birthDateError,
   errorProps,
@@ -17,8 +18,8 @@ import {
   GENDER_OPTIONS,
   isoYearsAgo,
   MAX_AGE_YEARS,
+  PATIENT_ACCOUNT_MIN_AGE_YEARS,
   splitFullName,
-  todayIso,
 } from "../utils/validation";
 
 const CONSENT_REQUIRED = "You must agree to the Terms of Service and Privacy Policy to create an account.";
@@ -94,7 +95,7 @@ export default function GoogleSignup() {
     if (!name) found.fullName = "Enter your full name.";
     else if (!splitFullName(name)) found.fullName = "Enter your first and last name.";
     else if (name.length > FULL_NAME_MAX) found.fullName = `Use at most ${FULL_NAME_MAX} characters.`;
-    const dob = birthDateError(form.dateOfBirth, { minAge: isDoctor ? ADULT_AGE_YEARS : 0 });
+    const dob = isDoctor ? birthDateError(form.dateOfBirth, { minAge: ADULT_AGE_YEARS }) : accountBirthDateError(form.dateOfBirth);
     if (dob) found.dateOfBirth = dob;
     if (!form.gender) found.gender = "Select your gender.";
     if (!form.agreed) found.agreed = CONSENT_REQUIRED;
@@ -174,7 +175,7 @@ export default function GoogleSignup() {
               id="google-dob"
               type="date"
               min={isoYearsAgo(MAX_AGE_YEARS)}
-              max={isDoctor ? isoYearsAgo(ADULT_AGE_YEARS) : todayIso()}
+              max={isoYearsAgo(isDoctor ? ADULT_AGE_YEARS : PATIENT_ACCOUNT_MIN_AGE_YEARS)}
               {...bind("dateOfBirth")}
               {...errorProps("google-dob", errors.dateOfBirth)}
               disabled={submitting}

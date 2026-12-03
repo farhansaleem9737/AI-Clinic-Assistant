@@ -13,7 +13,9 @@ import api, { apiUrl } from "./api";
  * sent as the socket's first message. No token ever goes in the URL.
  */
 
-export const STATUS = { idle: "idle", connecting: "connecting", open: "open", offline: "offline" };
+// cooldown: several attempts in a row failed (DNS, server down); one try every few minutes until
+// the network comes back ("online") or a try succeeds.
+export const STATUS = { idle: "idle", connecting: "connecting", open: "open", offline: "offline", cooldown: "cooldown" };
 export const RESYNC = "resync"; // a pseudo-event sent to listeners after a reconnect
 // A pseudo-event: the account's roles changed (the server asked for a reconnect);
 // the signed-in user is re-read so menus and permissions follow.
@@ -25,6 +27,47 @@ const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 const TOO_MANY = 4429;
 const RECONNECT = 4000;
+// After this many failed attempts in a row, stop the fast retries: one attempt per COOLDOWN_MS.
+// navigator.onLine stays true through a DNS failure (ERR_NAME_NOT_RESOLVED), a captive portal
+// or a server outage, so without this a tab asked for a ticket every ~30 s for ever.
+const MAX_FAST_ATTEMPTS = 6;
+const COOLDOWN_MS = 5 * 60_000;
+const STABLE_MS = 30_000; // a connection that lasted this long resets the backoff
+const VISIBLE_MIN_GAP_MS = 10_000; // returning to the tab skips the backoff at most this often
+const RETRY_AFTER_MAX_MS = COOLDOWN_MS;
+
+const warned = new Set();
+function configError(message) {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.error(`[realtime] ${message}; live updates are off (the app keeps working without them)`);
+}
+
+/**
+ * A configured socket URL, checked: ws(s):// (http(s):// is converted), and never
+ * ws:// from an https:// page, which the browser blocks as mixed content (and the
+ * client would retry for ever). null when unusable.
+ */
+function checkedSocketUrl(configured, location) {
+  let parsed;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    configError("VITE_REALTIME_URL is not a valid URL");
+    return null;
+  }
+  if (parsed.protocol === "http:") parsed.protocol = "ws:";
+  else if (parsed.protocol === "https:") parsed.protocol = "wss:";
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    configError("VITE_REALTIME_URL must start with wss:// (or ws:// in development)");
+    return null;
+  }
+  if (parsed.protocol === "ws:" && new URL(location.href).protocol === "https:") {
+    configError("VITE_REALTIME_URL uses ws:// on an https page (blocked by the browser); use wss://");
+    return null;
+  }
+  return parsed.toString();
+}
 
 /**
  * Where the socket connects. VITE_REALTIME_URL when set: in production the
@@ -44,7 +87,7 @@ export function socketUrl(
   configured = import.meta.env.VITE_REALTIME_URL,
   production = import.meta.env.PROD,
 ) {
-  if (configured) return configured;
+  if (configured) return checkedSocketUrl(configured, location);
   if (production && !/^https?:\/\//i.test(base)) return null;
   const absolute = new URL(base, location.href);
   absolute.protocol = absolute.protocol === "https:" ? "wss:" : "ws:";
@@ -59,6 +102,27 @@ export function backoffDelay(attempt, random = Math.random) {
   return Math.round(cap / 2 + (random() * cap) / 2);
 }
 
+/**
+ * What a failed ticket request means. `retry: false` stops trying until the next
+ * start (sign-in): retrying a refused or misrouted request only repeats the error.
+ */
+export function classifyTicketFailure(err) {
+  const status = err?.response?.status;
+  if (!status) return { kind: "network", retry: true }; // DNS, offline, CORS, timeout
+  // 401: the API client already tried a refresh; if that failed, it ends the session.
+  if (status === 401) return { kind: "unauthenticated", status, retry: false };
+  if (status === 403) return { kind: "forbidden", status, retry: false };
+  // 404: live updates switched off (REALTIME_DISABLED) or the /api route is misconfigured.
+  if (status === 404) return { kind: "not-found", status, retry: false };
+  if (status === 429) {
+    const header = Number(err.response.headers?.["retry-after"]);
+    const retryAfterMs = Number.isFinite(header) && header > 0 ? Math.min(header * 1000, RETRY_AFTER_MAX_MS) : 0;
+    return { kind: "rate-limited", status, retry: true, retryAfterMs };
+  }
+  if (status === 408 || status >= 500) return { kind: "server", status, retry: true };
+  return { kind: "client-error", status, retry: false };
+}
+
 export function createRealtimeClient({
   requestTicket = () => api.post("/realtime/ticket").then((res) => res.data.ticket),
   WebSocketImpl = globalThis.WebSocket,
@@ -66,6 +130,9 @@ export function createRealtimeClient({
   random = Math.random,
   win = typeof window === "undefined" ? null : window,
   doc = typeof document === "undefined" ? null : document,
+  now = () => Date.now(),
+  // Diagnostics: state changes only (never tickets, tokens or user data), once per streak.
+  log = (level, message, fields) => console[level](`[realtime] ${message}`, fields ?? ""),
 } = {}) {
   const listeners = new Set();
   const statusListeners = new Set();
@@ -73,7 +140,11 @@ export function createRealtimeClient({
   let started = false;
   let generation = 0; // bumped by stop(): late callbacks of an old socket are ignored
   let socket = null;
-  let attempt = 0;
+  let attempt = 0; // failed attempts in a row
+  let pending = null; // the attempt whose ticket request is in flight: never two at once
+  let deferred = false; // a retry came due while the tab was hidden: made when it is visible again
+  let lastAttemptAt = -Infinity;
+  let openedAt = null;
   let everOpened = false;
   let retryTimer = null;
   let heartbeatTimer = null;
@@ -120,9 +191,22 @@ export function createRealtimeClient({
       setStatus(STATUS.offline); // the "online" event reconnects
       return;
     }
+    if (attempt >= MAX_FAST_ATTEMPTS) {
+      if (status !== STATUS.cooldown) log("warn", "still unreachable; trying again every few minutes", { attempts: attempt });
+      setStatus(STATUS.cooldown);
+      retryTimer = setTimeout(connect, Math.max(minimum, COOLDOWN_MS + Math.round(random() * 30_000)));
+      return;
+    }
     setStatus(STATUS.connecting);
     retryTimer = setTimeout(connect, Math.max(minimum, backoffDelay(attempt, random)));
     attempt += 1;
+  };
+
+  // A connection that stayed up resets the backoff; one closed right after opening does not
+  // (a server that accepts then drops must not be hammered).
+  const noteClosed = () => {
+    if (openedAt !== null && now() - openedAt >= STABLE_MS) attempt = 0;
+    openedAt = null;
   };
 
   const startHeartbeat = (ws) => {
@@ -133,33 +217,48 @@ export function createRealtimeClient({
       // No answer: the connection is dead even if the browser hasn't noticed (sleep, network change).
       pongTimer = setTimeout(() => {
         dropSocket();
+        noteClosed();
         scheduleRetry();
       }, PONG_TIMEOUT_MS);
     }, HEARTBEAT_MS);
   };
 
   async function connect() {
-    if (!started || socket) return;
+    if (!started || socket || pending) return;
+    retryTimer = null;
     const target = url();
     if (!target) {
       setStatus(STATUS.idle); // live updates are not configured for this deployment: never retry
       return;
     }
+    // A retry in a background tab waits for the tab to be shown (the first connect does not).
+    if (attempt > 0 && doc?.visibilityState === "hidden") {
+      deferred = true;
+      return;
+    }
+    deferred = false;
     const mine = generation;
-    setStatus(STATUS.connecting);
+    const token = {};
+    pending = token;
+    lastAttemptAt = now();
+    if (status !== STATUS.cooldown) setStatus(STATUS.connecting);
     let ticket;
     try {
       ticket = await requestTicket();
     } catch (err) {
-      if (mine !== generation) return;
-      const code = err?.response?.status;
-      // Signed out (the API client handles the session) or live updates switched off: stop trying.
-      if (code === 401 || code === 403 || code === 404) {
+      if (pending === token) pending = null;
+      if (mine !== generation || !started) return;
+      const failure = classifyTicketFailure(err);
+      if (!failure.retry) {
+        log("warn", "ticket refused; live updates off until the next sign-in", { reason: failure.kind, status: failure.status });
         setStatus(STATUS.idle);
         return;
       }
-      scheduleRetry();
+      if (attempt === 0) log("warn", "ticket request failed; retrying with backoff", { reason: failure.kind, status: failure.status });
+      scheduleRetry(failure.retryAfterMs ?? 0);
       return;
+    } finally {
+      if (pending === token) pending = null;
     }
     if (mine !== generation || !started) return;
 
@@ -176,7 +275,8 @@ export function createRealtimeClient({
       if (data?.type === "ready") {
         const reconnected = everOpened;
         everOpened = true;
-        attempt = 0;
+        openedAt = now();
+        if (attempt >= 2) log("info", "connected again", { attempts: attempt });
         setStatus(STATUS.open);
         startHeartbeat(ws);
         // Watches belong to a connection: ask again on every new one (the server re-checks each).
@@ -192,6 +292,7 @@ export function createRealtimeClient({
       if (socket !== ws) return;
       socket = null;
       clearTimers();
+      noteClosed();
       if (event.code === RECONNECT) {
         attempt = 0; // roles changed: reconnect promptly, and re-read who is signed in
         dispatch({ type: ACCOUNT_CHANGED });
@@ -202,8 +303,9 @@ export function createRealtimeClient({
     ws.onerror = () => {}; // followed by onclose
   }
 
+  // The network is back: a real signal, so the backoff starts over (unless an attempt is under way).
   const onOnline = () => {
-    if (!started || socket) return;
+    if (!started || socket || pending) return;
     attempt = 0;
     clearTimers();
     connect();
@@ -214,9 +316,19 @@ export function createRealtimeClient({
     dropSocket();
     setStatus(STATUS.offline);
   };
-  // Back to a tab that slept: reconnect now instead of waiting out the backoff.
+  // Back to a tab that slept: make the retry that came due while hidden, or skip the rest of a
+  // backoff — but not more often than every VISIBLE_MIN_GAP_MS (switching apps on a phone must
+  // not fire a request each time), and never during a cooldown (a failing network stays failing).
   const onVisible = () => {
-    if (started && doc?.visibilityState === "visible" && !socket) onOnline();
+    if (!started || socket || pending || doc?.visibilityState !== "visible") return;
+    if (deferred) {
+      connect();
+      return;
+    }
+    if (status === STATUS.connecting && retryTimer && now() - lastAttemptAt >= VISIBLE_MIN_GAP_MS) {
+      clearTimers();
+      connect();
+    }
   };
 
   return {
@@ -225,6 +337,7 @@ export function createRealtimeClient({
       if (started) return;
       started = true;
       attempt = 0;
+      deferred = false;
       win?.addEventListener("online", onOnline);
       win?.addEventListener("offline", onOffline);
       doc?.addEventListener("visibilitychange", onVisible);
@@ -236,6 +349,9 @@ export function createRealtimeClient({
       started = false;
       generation += 1;
       everOpened = false;
+      pending = null; // an answer still on its way is ignored (generation)
+      deferred = false;
+      openedAt = null;
       clearTimers();
       dropSocket();
       win?.removeEventListener("online", onOnline);

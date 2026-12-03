@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { backoffDelay, createRealtimeClient, RESYNC, socketUrl, STATUS } from "./realtime";
+import { backoffDelay, classifyTicketFailure, createRealtimeClient, RESYNC, socketUrl, STATUS } from "./realtime";
 
 // A stand-in for the browser's WebSocket that the test drives by hand.
 class FakeSocket {
@@ -44,6 +44,7 @@ const event = (type, extra = {}) => ({ version: 1, type, resource: type.split(".
 let client;
 let requestTicket;
 let tickets;
+let log;
 const win = new EventTarget();
 win.navigator = { onLine: true };
 const doc = new EventTarget();
@@ -52,7 +53,8 @@ doc.visibilityState = "visible";
 function make() {
   tickets = 0;
   requestTicket = vi.fn(async () => `ticket-${++tickets}`);
-  client = createRealtimeClient({ requestTicket, WebSocketImpl: FakeSocket, url: () => "ws://test/api/v1/ws", random: () => 0, win, doc });
+  log = vi.fn();
+  client = createRealtimeClient({ requestTicket, WebSocketImpl: FakeSocket, url: () => "ws://test/api/v1/ws", random: () => 0, win, doc, log });
   return client;
 }
 
@@ -60,6 +62,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   FakeSocket.all = [];
   win.navigator.onLine = true;
+  doc.visibilityState = "visible";
   make();
 });
 afterEach(() => {
@@ -319,5 +322,260 @@ describe("watching a patient's record and account changes", () => {
     expect(seen).toHaveBeenCalledWith({ type: "account.changed" });
     await vi.advanceTimersByTimeAsync(500);
     expect(FakeSocket.all).toHaveLength(2);
+  });
+});
+
+// ---- production failures (ERR_NAME_NOT_RESOLVED loop) --------------------------------------
+
+const networkError = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK", request: {} });
+const httpError = (status, headers = {}) => ({ response: { status, headers } });
+const show = () => {
+  doc.visibilityState = "visible";
+  doc.dispatchEvent(new Event("visibilitychange"));
+};
+
+describe("socket URL configuration", () => {
+  const page = { href: "https://app.vercel.app/dashboard" };
+  beforeEach(() => vi.spyOn(console, "error").mockImplementation(() => {}));
+
+  it("accepts wss://, converts https:// and rejects what cannot work", () => {
+    expect(socketUrl("/api/v1", page, "wss://api.onrender.com/api/v1/ws", true)).toBe("wss://api.onrender.com/api/v1/ws");
+    expect(socketUrl("/api/v1", page, "https://api.onrender.com/api/v1/ws", true)).toBe("wss://api.onrender.com/api/v1/ws");
+    expect(socketUrl("/api/v1", page, "not a url", true)).toBeNull();
+    expect(socketUrl("/api/v1", page, "ftp://api.onrender.com/ws", true)).toBeNull();
+    // ws:// from an https page is mixed content: the browser blocks it, so never try.
+    expect(socketUrl("/api/v1", page, "ws://api.onrender.com/api/v1/ws", true)).toBeNull();
+    expect(socketUrl("/api/v1", { href: "http://localhost:5173/" }, "ws://localhost:8000/api/v1/ws")).toBe("ws://localhost:8000/api/v1/ws");
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it("a missing VITE_REALTIME_URL in production makes no request at all", () => {
+    expect(socketUrl("/api/v1", page, undefined, true)).toBeNull();
+  });
+});
+
+describe("failure kinds", () => {
+  it("retries network, server and rate-limit failures; stops on refusals and misrouting", () => {
+    expect(classifyTicketFailure(networkError())).toMatchObject({ kind: "network", retry: true });
+    for (const status of [500, 502, 503, 504, 408]) expect(classifyTicketFailure(httpError(status)).retry).toBe(true);
+    for (const status of [401, 403, 404, 400, 422]) expect(classifyTicketFailure(httpError(status)).retry).toBe(false);
+    expect(classifyTicketFailure(httpError(429, { "retry-after": "20" }))).toMatchObject({ retry: true, retryAfterMs: 20_000 });
+    expect(classifyTicketFailure(httpError(429, { "retry-after": "999999" })).retryAfterMs).toBe(300_000);
+  });
+});
+
+describe("unreachable host (DNS failure, server down)", () => {
+  it("backs off, then cools down to one attempt every few minutes, never a tight loop", async () => {
+    requestTicket.mockRejectedValue(networkError());
+    client.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000); // ten minutes of a dead network
+    // 1 + 6 fast retries (≈0.5+1+2+4+8+16 s) + one cooldown try after 5 min, + one more at 10 min
+    expect(requestTicket.mock.calls.length).toBeLessThanOrEqual(9);
+    expect(client.status).toBe(STATUS.cooldown);
+    expect(client.connected).toBe(false);
+    const warnings = log.mock.calls.filter(([level]) => level === "warn");
+    expect(warnings).toHaveLength(2); // the first failure and entering the cooldown — not one per request
+    expect(JSON.stringify(log.mock.calls)).not.toContain("ticket-");
+  });
+
+  it("a server error is retried with growing delays", async () => {
+    requestTicket.mockRejectedValue(httpError(503));
+    client.start();
+    await flush();
+    const times = [];
+    for (let i = 0; i < 4; i += 1) {
+      const before = requestTicket.mock.calls.length;
+      let waited = 0;
+      while (requestTicket.mock.calls.length === before) {
+        await vi.advanceTimersByTimeAsync(100);
+        waited += 100;
+      }
+      times.push(waited);
+    }
+    expect(times).toEqual([500, 1000, 2000, 4000]);
+  });
+
+  it("429 waits at least Retry-After", async () => {
+    requestTicket.mockRejectedValueOnce(httpError(429, { "retry-after": "20" }));
+    client.start();
+    await vi.advanceTimersByTimeAsync(19_900);
+    expect(requestTicket).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(requestTicket).toHaveBeenCalledTimes(2);
+  });
+
+  it("403 and 404 stop at once", async () => {
+    for (const status of [403, 404]) {
+      client.stop();
+      make();
+      requestTicket.mockRejectedValue(httpError(status));
+      client.start();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(requestTicket).toHaveBeenCalledOnce();
+      expect(client.status).toBe(STATUS.idle);
+    }
+  });
+
+  it("the network coming back ends the cooldown at once, and a good connection recovers", async () => {
+    requestTicket.mockRejectedValue(networkError());
+    client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.status).toBe(STATUS.cooldown);
+    requestTicket.mockImplementation(async () => `ticket-${++tickets}`);
+    win.dispatchEvent(new Event("online"));
+    await flush();
+    FakeSocket.all.at(-1).ready();
+    expect(client.connected).toBe(true);
+  });
+
+  it("the cooldown attempt itself recovers when the host is reachable again", async () => {
+    requestTicket.mockRejectedValue(networkError());
+    client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    requestTicket.mockImplementation(async () => `ticket-${++tickets}`);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
+    expect(FakeSocket.all).toHaveLength(1);
+    FakeSocket.all[0].ready();
+    expect(client.status).toBe(STATUS.open);
+  });
+});
+
+describe("one attempt at a time", () => {
+  it("online and tab-visible while a ticket request is in flight start no second request", async () => {
+    let answer;
+    requestTicket.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    client.start();
+    win.dispatchEvent(new Event("online"));
+    show();
+    win.dispatchEvent(new Event("online"));
+    await flush();
+    expect(requestTicket).toHaveBeenCalledOnce();
+    answer("ticket-x");
+    await flush();
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it("switching back to the tab repeatedly does not fire a request each time", async () => {
+    requestTicket.mockRejectedValue(networkError());
+    client.start();
+    await flush();
+    for (let i = 0; i < 20; i += 1) {
+      show();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    // 2 s of switching: the first attempt plus the normal backoff (0.5 s, 1 s), not 20
+    expect(requestTicket.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it("a hidden tab defers its retries until it is shown", async () => {
+    requestTicket.mockRejectedValueOnce(networkError());
+    client.start();
+    await flush();
+    doc.visibilityState = "hidden";
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(requestTicket).toHaveBeenCalledOnce();
+    show();
+    await flush();
+    expect(requestTicket).toHaveBeenCalledTimes(2);
+    FakeSocket.all[0].ready();
+    expect(client.connected).toBe(true);
+  });
+
+  it("an open connection stays open in a hidden tab", async () => {
+    client.start();
+    await flush();
+    FakeSocket.all[0].ready();
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(client.connected).toBe(true);
+  });
+
+  it("a socket that drops right after opening keeps backing off instead of resetting", async () => {
+    client.start();
+    await flush();
+    const gaps = [];
+    for (let i = 0; i < 4; i += 1) {
+      FakeSocket.all.at(-1).ready();
+      FakeSocket.all.at(-1).drop(1011);
+      const before = FakeSocket.all.length;
+      let waited = 0;
+      while (FakeSocket.all.length === before) {
+        await vi.advanceTimersByTimeAsync(100);
+        waited += 100;
+      }
+      gaps.push(waited);
+    }
+    expect(gaps).toEqual([500, 1000, 2000, 4000]);
+  });
+
+  it("a connection that stayed up resets the backoff", async () => {
+    requestTicket.mockRejectedValueOnce(networkError()).mockRejectedValueOnce(networkError());
+    client.start();
+    await vi.advanceTimersByTimeAsync(2_000);
+    FakeSocket.all[0].ready();
+    await vi.advanceTimersByTimeAsync(31_000);
+    FakeSocket.all[0].message({ type: "pong" });
+    FakeSocket.all[0].drop(1012);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(FakeSocket.all).toHaveLength(2);
+  });
+});
+
+describe("sign-out and unmount during reconnection", () => {
+  it("stop while waiting to retry: the timer never fires a request", async () => {
+    requestTicket.mockRejectedValue(networkError());
+    client.start();
+    await flush();
+    client.stop();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    win.dispatchEvent(new Event("online"));
+    show();
+    await flush();
+    expect(requestTicket).toHaveBeenCalledOnce();
+    expect(client.status).toBe(STATUS.idle);
+  });
+
+  it("stop while in cooldown: nothing more is requested", async () => {
+    requestTicket.mockRejectedValue(networkError());
+    client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const calls = requestTicket.mock.calls.length;
+    client.stop();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(requestTicket.mock.calls.length).toBe(calls);
+  });
+
+  it("a ticket failure that arrives after stop schedules nothing", async () => {
+    let fail;
+    requestTicket.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    client.start();
+    client.stop();
+    fail(networkError());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requestTicket).toHaveBeenCalledOnce();
+  });
+
+  it("sign-in after a stop with a request still in flight makes one fresh connection", async () => {
+    let answer;
+    requestTicket.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    client.start();
+    client.stop();
+    client.start(); // another account signs in
+    await flush();
+    answer("stale");
+    await flush();
+    expect(FakeSocket.all).toHaveLength(1);
+    FakeSocket.all[0].open();
+    expect(FakeSocket.all[0].sent[0]).toEqual({ type: "auth", ticket: "ticket-1" });
+  });
+
+  it("an expired or refused ticket (server closes before ready) gets a fresh one after backoff", async () => {
+    client.start();
+    await flush();
+    FakeSocket.all[0].open();
+    FakeSocket.all[0].drop(4401);
+    await vi.advanceTimersByTimeAsync(500);
+    FakeSocket.all[1].open();
+    expect(FakeSocket.all[1].sent[0]).toEqual({ type: "auth", ticket: "ticket-2" });
   });
 });

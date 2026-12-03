@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     server: {
+      // Allow Cloudflare quick-tunnel hostnames (npx cloudflared tunnel ...)
+      // so the dev server can be shared for demos/testing on other devices.
+      allowedHosts: ['.trycloudflare.com'],
       // The browser only ever talks to the Vite origin; /api is forwarded to
       // FastAPI. Same-origin in development mirrors Nginx in production and
       // lets the SameSite=Strict refresh cookie work (docs/ARCHITECTURE.md D20).

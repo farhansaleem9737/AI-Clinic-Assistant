@@ -353,6 +353,11 @@ export default function AppointmentDetail() {
 
         <div className="appt-summary-side">
           <StatusBadge status={a.status} icon />
+          {a.status === "requested" && (
+            <small className="muted">
+              {staffView ? "A requested time: approve or decline it." : "Awaiting the doctor's approval. The time is held for you meanwhile."}
+            </small>
+          )}
           {a.can_reschedule && (
             <button type="button" onClick={startReschedule} disabled={pending}>
               <CalendarSync size={18} aria-hidden="true" /> Reschedule
@@ -360,7 +365,7 @@ export default function AppointmentDetail() {
           )}
           {canCancel && (
             <button type="button" className="danger" onClick={openCancel} disabled={pending}>
-              <CircleX size={18} aria-hidden="true" /> Cancel Appointment
+              <CircleX size={18} aria-hidden="true" /> {a.status === "requested" && staffView ? "Decline Request" : "Cancel Appointment"}
             </button>
           )}
           {otherActions.map((to) => (

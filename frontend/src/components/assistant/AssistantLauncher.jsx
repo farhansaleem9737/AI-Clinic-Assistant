@@ -6,7 +6,16 @@ import { clampPosition, DRAG_THRESHOLD, launcherSize, loadPosition, savePosition
 // overflows (even briefly during loading); a button placed there sat off-screen
 // and kept the page zoomed out. The screen width bounds it. On desktop the
 // window is never wider than the screen, so this is innerWidth as before.
-const viewport = () => ({ width: Math.min(window.innerWidth, window.screen?.width || Infinity), height: window.innerHeight });
+// The height grows the same way (a 320px phone measured 879px of an 800px screen,
+// leaving the button below the bottom edge): the root's client size, which that
+// zoom-out does not change, bounds both.
+const viewport = () => {
+  const root = document.documentElement;
+  return {
+    width: Math.min(window.innerWidth, window.screen?.width || Infinity, root?.clientWidth || Infinity),
+    height: Math.min(window.innerHeight, root?.clientHeight || Infinity),
+  };
+};
 
 /**
  * The floating Clinic AI Assistant button (D96): the official avatar,

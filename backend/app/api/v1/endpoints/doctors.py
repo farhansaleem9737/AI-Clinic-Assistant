@@ -174,6 +174,7 @@ async def public_doctor_availability(
         scheduling_mode=policy.mode.value,
         consultation_minutes=policy.consultation_minutes if policy.configured else None,
         accepts_walk_ins=policy.walk_ins_open,
+        custom_time_requests=policy.custom_time_requests,
         days=[
             AvailableDay(
                 date=day,

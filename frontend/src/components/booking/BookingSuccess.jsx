@@ -11,11 +11,17 @@ import StatusBadge from "../StatusBadge";
  */
 export default function BookingSuccess({ appointment, onBehalf = false }) {
   const auto = appointment.booking_mode === "auto";
+  // A requested time (D135) waits for the doctor's approval: not booked yet.
+  const pending = appointment.status === "requested";
   return (
     <div className="booking-success" role="status">
       <CheckCircle2 className="success-icon" size={48} aria-hidden="true" />
       <h2 id="booking-step-title">
-        {onBehalf ? `Appointment booked for ${appointment.patient.name}` : "Your appointment is booked"}
+        {pending
+          ? "Your requested time has been sent to the doctor"
+          : onBehalf
+            ? `Appointment booked for ${appointment.patient.name}`
+            : "Your appointment is booked"}
       </h2>
       <p>
         <strong>{doctorName(appointment.doctor)}</strong> · {appointment.doctor.specialization}
@@ -45,6 +51,12 @@ export default function BookingSuccess({ appointment, onBehalf = false }) {
           </div>
         ) : null}
       </dl>
+      {pending && (
+        <p className="alert info booking-success-note">
+          The time is held for you while the doctor reviews the request. You'll be notified when it is approved or
+          declined; if nobody decides in time, it is released and you can book another time.
+        </p>
+      )}
       <p className="muted small booking-success-note">
         {auto ? "This was the next available time. " : ""}
         The time is an estimated start. Check in at reception when you arrive: you'll get your token for the day there.

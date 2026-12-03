@@ -64,6 +64,23 @@ def upcoming_condition(now):
     return Appointment.status.in_(OPEN_STATUSES) & (Appointment.ends_at > now)
 
 
+def request_lapsed(now, ttl):
+    """A time the patient typed themselves (booking_mode 'manual') that is
+    still awaiting approval after `ttl`, or whose start has come: it no longer
+    holds the time. Such rows are cancelled under the booking lock before the
+    time is given to anyone else (appointment_service.expire_lapsed_requests)."""
+    return (
+        (Appointment.status == AppointmentStatus.requested)
+        & (Appointment.booking_mode == "manual")
+        & ((Appointment.created_at <= now - ttl) | (Appointment.starts_at <= now))
+    )
+
+
+def holds_time(now, ttl):
+    """Active, and not a lapsed request: what makes a time busy (D135)."""
+    return Appointment.status.in_(ACTIVE_STATUSES) & ~request_lapsed(now, ttl)
+
+
 class CancellationReason(enum.StrEnum):
     patient_request = "patient_request"
     doctor_unavailable = "doctor_unavailable"
@@ -99,7 +116,7 @@ class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint("capacity_lane BETWEEN 0 AND 5", name="capacity_lane_range"),
         CheckConstraint("capacity_lane = 0 OR override_reason IS NOT NULL", name="capacity_exception_has_reason"),
-        CheckConstraint("booking_mode IN ('auto', 'custom', 'override')", name="booking_mode_known"),
+        CheckConstraint("booking_mode IN ('auto', 'custom', 'manual', 'override')", name="booking_mode_known"),
         ExcludeConstraint(
             ("patient_id", "="), (_DURING, "&&"), using="gist", where=text(_SLOT_HELD),
             name="ex_appointments_patient_overlap",
@@ -146,7 +163,9 @@ class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     override_reason: Mapped[str | None] = mapped_column(String(500))
     # How the time was chosen (D120): 'auto' = the earliest free time the clinic
     # assigned, 'custom' = a free time the user picked, 'override' = staff
-    # outside the normal rules. NULL for bookings made before D120 (not guessed).
+    # outside the normal rules, 'manual' = a time the patient typed themselves
+    # (status 'requested' while it awaits the doctor's approval). NULL for
+    # bookings made before D120 (not guessed).
     booking_mode: Mapped[str | None] = mapped_column(String(10))
 
     # Rescheduling chain: the new appointment points at the one it replaced.

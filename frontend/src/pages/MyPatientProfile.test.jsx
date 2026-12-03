@@ -12,6 +12,7 @@ import {
 } from "../services/patientService";
 import { authAs, patientProfile, PERMISSIONS, summaries } from "../test/fixtures";
 import { changePassword, getPasswordStatus } from "../services/authService";
+import { isoYearsAgo } from "../utils/validation";
 import MyPatientProfile from "./MyPatientProfile";
 
 vi.mock("../context/useAuth");
@@ -110,13 +111,40 @@ describe("Personal Information", () => {
     const name = await screen.findByLabelText("Full Name *");
     await user.clear(name);
     await user.type(name, "Farhan");
-    await user.clear(screen.getByLabelText("Date of Birth *"));
-    await user.type(screen.getByLabelText("Date of Birth *"), "2999-01-01");
+    await user.selectOptions(screen.getByLabelText("Blood Group"), "O+");
     await user.click(saveButton());
     expect(screen.getByText("Enter your first and last name.")).toBeInTheDocument();
-    expect(screen.getByText("Date of birth cannot be in the future.")).toBeInTheDocument();
     expect(name).toHaveAttribute("aria-invalid", "true");
+    // The date of birth is checked as it is entered, and Save stays off while it is wrong (D136).
+    await user.clear(screen.getByLabelText("Date of Birth *"));
+    await user.type(screen.getByLabelText("Date of Birth *"), "2999-01-01");
+    expect(screen.getByText("Date of birth cannot be in the future.")).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
     expect(updateMyDetails).not.toHaveBeenCalled();
+  });
+
+  it("refuses a date under the account age, and limits the calendar to it (D136)", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const dob = await screen.findByLabelText("Date of Birth *");
+    expect(dob).toHaveAttribute("max", isoYearsAgo(18));
+    await user.clear(dob);
+    await user.type(dob, `${new Date().getFullYear() - 5}-06-15`);
+    expect(screen.getByText("You must be at least 18 years old to manage your own patient account.")).toBeInTheDocument();
+    expect(dob).toHaveAttribute("aria-invalid", "true");
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("points out a saved date that cannot be right, without blocking other changes (D136)", async () => {
+    const user = userEvent.setup();
+    const today = isoYearsAgo(0);
+    updateMyDetails.mockResolvedValue({ data: { ...PROFILE, date_of_birth: today, blood_group: "O+" } });
+    renderPage("/profile", { ...PROFILE, date_of_birth: today });
+    expect(await screen.findByText(/Your saved date of birth looks incorrect/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Blood Group"), "O+");
+    expect(saveButton()).toBeEnabled();
+    await user.click(saveButton());
+    expect(updateMyDetails).toHaveBeenCalledWith({ blood_group: "O+" });
   });
 
   it("sends only what changed, shows it once saved, and refreshes the top bar", async () => {

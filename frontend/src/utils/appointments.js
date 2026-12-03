@@ -11,7 +11,8 @@ export const STATUS_LABELS = {
 
 // Button labels for moving *to* a status.
 export const ACTION_LABELS = {
-  scheduled: "Schedule",
+  // Only ever from "requested": a time the patient asked for (D135).
+  scheduled: "Approve request",
   confirmed: "Confirm",
   checked_in: "Check in",
   in_progress: "Start consultation",

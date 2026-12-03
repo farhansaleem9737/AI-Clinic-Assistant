@@ -218,7 +218,7 @@ describe("search and filters", () => {
   it("names specializations from a shared link and shows an empty state when none match", async () => {
     getPublicDoctors.mockResolvedValue(doctorsPage([]));
     renderDirectory(`/doctors?specializations=${HF}`);
-    expect(await screen.findByText("No doctors found. Try a different search or fewer filters.")).toBeInTheDocument();
+    expect(await screen.findByText("No doctors match your filters.")).toBeInTheDocument();
     expect(lastRequest()).toEqual({ ...DEFAULTS, specializations: HF });
     const applied = screen.getByLabelText("Applied filters");
     await within(applied).findByRole("button", { name: "Remove filter Heart Failure" });
@@ -346,26 +346,50 @@ describe("loading, empty and error states", () => {
     const user = userEvent.setup();
     getPublicDoctors.mockResolvedValue(doctorsPage([]));
     renderDirectory("/doctors?q=zzz");
-    expect(await screen.findByText(/No doctors found/)).toBeInTheDocument();
+    expect(await screen.findByText("No doctors match your filters.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "0 doctors found" })).toBeInTheDocument();
 
     getPublicDoctors.mockResolvedValue(doctorsPage([sarah]));
-    const empty = screen.getByText(/No doctors found/).closest(".card");
+    const empty = screen.getByText("No doctors match your filters.").closest(".card");
     await user.click(within(empty).getByRole("button", { name: "Clear filters" }));
     expect(await card("Dr. Sarah Khan")).toBeInTheDocument();
     expect(where()).toBe("/doctors");
   });
 
-  it("shows the API error and retries on request", async () => {
+  it("an empty clinic (no filters) is not described as a filter mismatch", async () => {
+    getPublicDoctors.mockResolvedValue(doctorsPage([]));
+    renderDirectory();
+    const empty = (await screen.findByText(/No doctors are listed yet/)).closest(".card");
+    expect(within(empty).queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+    expect(screen.queryByText("No doctors match your filters.")).not.toBeInTheDocument();
+  });
+
+  it("a failed request (e.g. 503) shows an error, never a zero count, and retries on request", async () => {
     const user = userEvent.setup();
     getPublicDoctors.mockRejectedValueOnce(apiError("Service unavailable"));
     renderDirectory();
-    expect(await screen.findByText("Service unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("Unable to load doctors. Please try again.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /0 doctors found/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Doctors could not be loaded" })).toBeInTheDocument();
+    expect(screen.queryByText(/No doctors/)).not.toBeInTheDocument();
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await card("Dr. Sarah Khan")).toBeInTheDocument();
-    expect(screen.queryByText("Service unavailable")).not.toBeInTheDocument();
+    expect(screen.queryByText("Unable to load doctors. Please try again.")).not.toBeInTheDocument();
+  });
+
+  it("Try again re-asks for the current filters and page, once", async () => {
+    const user = userEvent.setup();
+    getPublicDoctors.mockRejectedValueOnce(apiError("Service unavailable"));
+    renderDirectory("/doctors?q=khan&page=2&sort=experience_desc");
+    await screen.findByText("Unable to load doctors. Please try again.");
+    const before = getPublicDoctors.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await card("Dr. Sarah Khan");
+    expect(getPublicDoctors.mock.calls.length).toBe(before + 1);
+    expect(getPublicDoctors.mock.calls.at(-1)[0]).toEqual(getPublicDoctors.mock.calls[0][0]);
+    expect(getPublicDoctors.mock.calls.at(-1)[0]).toMatchObject({ q: "khan", page: 2 });
   });
 });
 

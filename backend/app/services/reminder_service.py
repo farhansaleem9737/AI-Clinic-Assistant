@@ -204,6 +204,12 @@ async def run(db: AsyncSession, now: datetime | None = None) -> RunResult:
     result = RunResult()
     await _appointment_reminders(db, now, result)
     await _follow_up_reminders(db, now, result)
+    # Requested times nobody approved in time release their time (D135). Booking
+    # also does this for the doctor concerned, so this run is only a sweep.
+    from app.services import appointment_service
+
+    await appointment_service.expire_lapsed_requests(db)
+    await db.commit()
     result.duration_ms = round((time.perf_counter() - started) * 1000, 1)
     logger.info("reminder_run", extra=asdict(result))
     return result

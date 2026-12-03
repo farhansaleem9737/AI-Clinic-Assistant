@@ -1,7 +1,10 @@
 import { SEX_LABELS, SEX_OPTIONS } from "../utils/patient";
+import { todayIso } from "../utils/validation";
 
 // Demographic + contact fields shared by registration, walk-in and edit forms.
-export default function PatientFields({ values, onChange, identity = true, contact = true }) {
+// `birthMax`: the latest date of birth allowed (today by default; the account's
+// minimum age for one's own profile, D136). `birthError` is shown under the date.
+export default function PatientFields({ values, onChange, identity = true, contact = true, birthMax = null, birthError = "" }) {
   const field = (name) => ({ value: values[name] ?? "", onChange: (e) => onChange({ ...values, [name]: e.target.value }) });
   return (
     <>
@@ -20,7 +23,19 @@ export default function PatientFields({ values, onChange, identity = true, conta
           <div className="row">
             <label>
               Date of birth
-              <input type="date" {...field("date_of_birth")} max={new Date().toISOString().slice(0, 10)} required />
+              <input
+                type="date"
+                {...field("date_of_birth")}
+                max={birthMax ?? todayIso()}
+                required
+                aria-invalid={birthError ? true : undefined}
+                aria-describedby={birthError ? "patient-dob-error" : undefined}
+              />
+              {birthError && (
+                <span id="patient-dob-error" className="field-error">
+                  {birthError}
+                </span>
+              )}
             </label>
             <label>
               Gender

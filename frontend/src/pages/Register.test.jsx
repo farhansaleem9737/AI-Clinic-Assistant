@@ -8,6 +8,7 @@ import api, { mayHaveSession, refreshAccessToken } from "../services/api";
 import { splitFullName } from "../utils/validation";
 import LegalDocument from "./LegalDocument";
 import Login from "./Login";
+import { isoYearsAgo } from "../utils/validation";
 import Register from "./Register";
 import { sendVerificationCode } from "../services/authService";
 
@@ -177,6 +178,16 @@ describe("validation", () => {
     await fill({ ...VALID, name: "Madonna" });
     await send();
     expect(screen.getByText("Enter your first and last name.")).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("a patient account holder must be at least 18; a date this year is refused before anything is sent (D136)", async () => {
+    renderRegister();
+    const thisYear = `${new Date().getFullYear()}-01-01`;
+    await fill({ ...VALID, dob: thisYear });
+    await send();
+    expect(screen.getByText("You must be at least 18 years old to manage your own patient account.")).toBeInTheDocument();
+    expect(field.dob()).toHaveAttribute("max", isoYearsAgo(18));
     expect(api.post).not.toHaveBeenCalled();
   });
 

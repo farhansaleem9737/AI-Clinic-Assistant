@@ -35,8 +35,10 @@ function App() {
               </ErrorBoundary>
             }
           />
-          {/* Signed-out pages: full-screen, without the app shell. */}
-          <Route element={<AuthLayout variant="login" />}>
+          {/* Signed-out pages: full-screen, without the app shell. One layout for
+              all of them, so moving between sign-in and create account does not
+              remount it (the hero panel follows the URL). */}
+          <Route element={<AuthLayout />}>
             <Route path="/login" element={<Login />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
             {/* Old emailed reset links (D126) lead to Forgot password, which now uses a code (D127). */}
@@ -47,8 +49,6 @@ function App() {
             <Route path="/auth/google/complete" element={<GoogleComplete />} />
             {/* Google matched an existing account: prove it is yours, then it is linked (D128). */}
             <Route path="/login/link-google" element={<GoogleLink />} />
-          </Route>
-          <Route element={<AuthLayout variant="register" />}>
             <Route path="/register" element={<Register />} />
             <Route path="/register/google" element={<GoogleSignup />} />
             <Route path="/terms" element={<LegalDocument document="terms" />} />

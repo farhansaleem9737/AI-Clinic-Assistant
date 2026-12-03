@@ -38,16 +38,17 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class EffectivePolicy:
     """The rules in force for a doctor: their saved policy, or the clinic defaults
-    for the queue (hybrid, 15 minutes, no buffer) when nothing is saved yet."""
+    for the queue (hybrid, 20 minutes, no buffer) when nothing is saved yet."""
 
     mode: SchedulingMode = SchedulingMode.hybrid
-    consultation_minutes: int = 15
+    consultation_minutes: int = 20
     buffer_minutes: int = 0
     accept_walk_ins: bool = True
     walk_in_capacity: int | None = None
     late_grace_minutes: int = 10
     max_overbook: int = 1
     allow_receptionist_overrides: bool = True
+    custom_time_requests: str = "approval"
     configured: bool = False
 
     @property
@@ -179,7 +180,7 @@ async def preview(
     the same engine as booking (weekly hours, custom hours, breaks, leave,
     blocks, existing bookings), and the upcoming bookings that would not fit.
     Saves nothing. Readable by whoever may read the policy (doctor, staff)."""
-    from app.models.appointment import ACTIVE_STATUSES, Appointment
+    from app.models.appointment import Appointment
     from app.services import availability_service
 
     if await db.get(Doctor, doctor_id) is None:
@@ -196,7 +197,7 @@ async def preview(
         await db.execute(
             select(Appointment.starts_at, Appointment.ends_at).where(
                 Appointment.doctor_id == doctor_id,
-                Appointment.status.in_(ACTIVE_STATUSES),
+                availability_service.holds_time(),
                 Appointment.starts_at < end,
                 Appointment.ends_at > start,
             )

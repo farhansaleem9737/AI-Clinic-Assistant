@@ -21,11 +21,13 @@ export function searchScope(can) {
   else if (patientsOwn) placeholder = "Search doctors, departments or your patients...";
   else if (patientsAny) placeholder = "Search patients, doctors or departments...";
   else placeholder = "Search doctors or departments...";
+  // Phones: a short placeholder instead of a long one cut off mid-word (the label stays complete).
+  const shortPlaceholder = users || patientsAny || patientsOwn ? "Search..." : "Search doctors...";
 
   const names = { patients: patientsOwn ? "your patients" : "patients", doctors: "doctors", departments: "departments", appointments: "appointments", users: "users" };
   const listed = categories.map((c) => names[c]);
   const sentence = listed.length > 1 ? `${listed.slice(0, -1).join(", ")} or ${listed.at(-1)}` : listed[0];
-  return { categories, placeholder, label: `Search ${sentence}` };
+  return { categories, placeholder, shortPlaceholder, label: `Search ${sentence}` };
 }
 
 /**

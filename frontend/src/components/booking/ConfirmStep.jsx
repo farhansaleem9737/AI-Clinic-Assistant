@@ -1,9 +1,9 @@
-import { ArrowLeft, ArrowRight, CalendarDays, Clock, CreditCard, Hourglass, Info, MapPin, MessageCircle, Ticket } from "lucide-react";
+import { ArrowRight, CalendarDays, Clock, CreditCard, Hourglass, Info, MapPin, MessageCircle, Ticket } from "lucide-react";
 import { useState } from "react";
 import { useFetch } from "../../hooks/useFetch";
 import { useRealtimeEvent } from "../../hooks/useRealtime";
 import { getErrorMessage, isNetworkError } from "../../services/api";
-import { bookAppointment } from "../../services/appointmentService";
+import { bookAppointment, checkTime } from "../../services/appointmentService";
 import { bookingKey, bookingScope, forgetBookingKey } from "../../services/bookingKeys";
 import { getPublicAvailability } from "../../services/doctorService";
 import { durationMinutes } from "../../utils/appointments";
@@ -11,6 +11,7 @@ import { addDays, formatLongDate, formatSlotTime, isoDateIn, timeZoneLabel } fro
 import { doctorName, formatFee } from "../../utils/format";
 import Alert from "../Alert";
 import Avatar from "../Avatar";
+import BookingActionBar from "./BookingActionBar";
 
 export const REASON_MAX = 500;
 const SLOT_TAKEN = "Sorry, this time was just booked by someone else. Please choose another time.";
@@ -70,8 +71,14 @@ export default function ConfirmStep({
   const [checking, setChecking] = useState(false);
 
   const day = isoDateIn(slot.starts_at);
-  // The clinic's date can differ from the browser's: look one day either side.
-  const check = useFetch(() => getPublicAvailability(doctor.id, addDays(day, -1), addDays(day, 1)), [doctor.id, day]);
+  // A typed-in time (D135) is checked as a whole appointment by the server; a listed
+  // one against the listed free times. The clinic's date can differ from the
+  // browser's: look one day either side.
+  const manual = slot.mode === "manual";
+  const check = useFetch(
+    () => (manual ? checkTime(doctor.id, slot.starts_at, patient?.id) : getPublicAvailability(doctor.id, addDays(day, -1), addDays(day, 1))),
+    [doctor.id, day, manual, slot.starts_at, patient?.id]
+  );
   // Live (D122): if this doctor's times change while the user reads this page, check again
   // in the background; a time taken meanwhile shows "no longer available". The reason
   // typed so far is kept (it lives in the wizard). The booking itself is still checked by the server.
@@ -79,9 +86,12 @@ export default function ConfirmStep({
     if (submitting) return;
     if (!event.payload || event.payload.doctor_id === doctor.id) check.reload();
   });
-  const offered = check.data?.days
-    .flatMap((d) => d.slots)
-    .find((s) => Date.parse(s.starts_at) === Date.parse(slot.starts_at));
+  const offered = manual
+    ? check.data?.available
+      ? { starts_at: check.data.starts_at, ends_at: check.data.ends_at }
+      : undefined
+    : check.data?.days?.flatMap((d) => d.slots).find((s) => Date.parse(s.starts_at) === Date.parse(slot.starts_at));
+  const needsApproval = manual && Boolean(check.data?.requires_approval);
   const timezone = check.data?.timezone;
   const doctorGone = check.status === 404;
   const auto = slot.mode === "auto";
@@ -95,7 +105,7 @@ export default function ConfirmStep({
         doctor_id: doctor.id,
         starts_at: offered.starts_at,
         reason: reason.trim() || null,
-        booking_mode: auto ? "auto" : "custom",
+        booking_mode: manual ? "manual" : auto ? "auto" : "custom",
       };
       if (patient) body.patient_id = patient.id;
       let res;
@@ -118,7 +128,8 @@ export default function ConfirmStep({
       if (err.response?.status === 409 || code === "DOCTOR_UNAVAILABLE") forgetBookingKey(scope);
       if (err.response?.status === 409 && auto && code === "SLOT_UNAVAILABLE") {
         onUnavailable(nextTimeNotice(err.response.data.error.details?.next_available, timezone));
-      } else if (err.response?.status === 409) onUnavailable(SLOT_TAKEN);
+      } else if (err.response?.status === 409 && manual) onUnavailable(getErrorMessage(err, SLOT_GONE));
+      else if (err.response?.status === 409) onUnavailable(SLOT_TAKEN);
       else if (code === "DOCTOR_UNAVAILABLE") onDoctorGone(DOCTOR_GONE);
       else if (ambiguous(err)) setError(UNCERTAIN);
       else setError(getErrorMessage(err, "We couldn't book the appointment. Please try again."));
@@ -140,10 +151,11 @@ export default function ConfirmStep({
   } else if (!check.data || check.loading) {
     body = <div className="skeleton" style={{ height: 300 }} role="status" aria-label="Checking that this time is still free" />;
   } else if (!offered) {
+    const gone = manual && check.data?.message ? check.data.message : SLOT_GONE;
     body = (
       <div className="booking-problem">
-        <Alert kind="warn">{SLOT_GONE}</Alert>
-        <button type="button" onClick={() => onUnavailable(SLOT_GONE)}>
+        <Alert kind="warn">{gone}</Alert>
+        <button type="button" onClick={() => onUnavailable(gone)}>
           Choose another time
         </button>
       </div>
@@ -168,18 +180,22 @@ export default function ConfirmStep({
             <DetailRow icon={CalendarDays} label="Date">
               {formatLongDate(offered.starts_at, timezone)}
             </DetailRow>
-            <DetailRow icon={Clock} label={auto ? "Estimated start time" : "Time"}>
-              {formatSlotTime(offered.starts_at, timezone)}
+            <DetailRow icon={Clock} label={auto ? "Estimated start time" : manual ? "Requested time" : "Time"}>
+              {formatSlotTime(offered.starts_at, timezone)} – {formatSlotTime(offered.ends_at, timezone)}
               <small className="muted">
-                {auto ? "Automatic token: the next available time" : "Custom time"} · {timeZoneLabel(timezone, offered.starts_at)}
+                {auto ? "Automatic token: the next available time" : manual ? "Your own time" : "Custom time"} ·{" "}
+                {timeZoneLabel(timezone, offered.starts_at)}
               </small>
+              {needsApproval && (
+                <small className="muted">The doctor reviews requested times: it is confirmed once approved.</small>
+              )}
             </DetailRow>
             <DetailRow icon={Hourglass} label="Duration">
               About {durationMinutes(offered)} minutes
             </DetailRow>
-            {slot.queue_position ? (
+            {(manual ? check.data?.queue_position : slot.queue_position) ? (
               <DetailRow icon={Ticket} label="Queue no.">
-                #{slot.queue_position}
+                #{manual ? check.data.queue_position : slot.queue_position}
                 <small className="muted">Estimated place in the doctor's day; it can move up if an earlier booking is cancelled</small>
               </DetailRow>
             ) : null}
@@ -248,27 +264,24 @@ export default function ConfirmStep({
         <Alert>{error}</Alert>
       </section>
 
-      <div className="card booking-footer-card">
-        <p className="sr-only" aria-live="polite">
-          {checking ? CHECKING : submitting ? "Booking your appointment…" : ""}
-        </p>
-        <div className="booking-actions plain">
-          <button type="button" className="secondary" onClick={onBack} disabled={submitting}>
-            <ArrowLeft size={17} aria-hidden="true" /> Back
-          </button>
-          <button type="button" onClick={confirm} disabled={submitting || !offered} aria-busy={submitting}>
-            {submitting ? (
-              <>
-                <span className="spinner" aria-hidden="true" /> Booking…
-              </>
-            ) : (
-              <>
-                Confirm Appointment <ArrowRight size={17} aria-hidden="true" />
-              </>
-            )}
-          </button>
-        </div>
-      </div>
+      <BookingActionBar
+        card
+        onBack={onBack}
+        backDisabled={submitting}
+        status={checking ? CHECKING : submitting ? "Booking your appointment…" : ""}
+      >
+        <button type="button" onClick={confirm} disabled={submitting || !offered} aria-busy={submitting}>
+          {submitting ? (
+            <>
+              <span className="spinner" aria-hidden="true" /> Booking…
+            </>
+          ) : (
+            <>
+              Confirm Appointment <ArrowRight size={17} aria-hidden="true" />
+            </>
+          )}
+        </button>
+      </BookingActionBar>
     </>
   );
 }

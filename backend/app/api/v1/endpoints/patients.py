@@ -17,6 +17,7 @@ from app.schemas.patient import (
     PatientAccountCreate,
     PatientBulkResult,
     PatientBulkStatus,
+    PatientSelfCreate,
     PatientSelfUpdate,
     PatientCreate,
     PatientRead,
@@ -87,7 +88,7 @@ async def get_my_profile(
 
 @router.post("/me", response_model=PatientRead, status_code=status.HTTP_201_CREATED)
 async def complete_my_profile(
-    body: PatientCreate,
+    body: PatientSelfCreate,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_permission(Perm.patient_update_own)),
     storage: Storage | None = Depends(get_optional_storage),

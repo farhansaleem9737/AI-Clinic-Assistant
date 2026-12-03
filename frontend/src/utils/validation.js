@@ -37,6 +37,12 @@ export function errorProps(id, error) {
 // 120 years ago, and for doctors and staff at least 18 years ago.
 export const MAX_AGE_YEARS = 120;
 export const ADULT_AGE_YEARS = 18;
+// Youngest age to hold one's own patient account (self-registration, Google
+// sign-up, editing one's own date of birth; D136). Mirrors the backend's
+// PATIENT_ACCOUNT_MIN_AGE_YEARS, which is the authority. Patient records the
+// clinic's staff register (children, infants) have no minimum age.
+export const PATIENT_ACCOUNT_MIN_AGE_YEARS = 18;
+export const ACCOUNT_TOO_YOUNG = `You must be at least ${PATIENT_ACCOUNT_MIN_AGE_YEARS} years old to manage your own patient account.`;
 
 // The ISO date `years` years before today (29 February falls back to the 28th).
 export function isoYearsAgo(years) {
@@ -45,13 +51,30 @@ export function isoYearsAgo(years) {
   return `${y - years}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-export function birthDateError(value, { minAge = 0 } = {}) {
+// A real calendar date written YYYY-MM-DD (no 2026-02-30 or 2026-13-01).
+export function isCalendarDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? "");
+  if (!match) return false;
+  const [y, m, d] = match.slice(1).map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d));
+  return day.getUTCFullYear() === y && day.getUTCMonth() === m - 1 && day.getUTCDate() === d;
+}
+
+// Age is judged on the whole date (year, month and day): someone turns 18 on
+// their 18th birthday, and a 29 February birthday counts from 1 March in
+// other years (as on the server). Dates compare as YYYY-MM-DD strings, with no time or timezone.
+export function birthDateError(value, { minAge = 0, tooYoung = null } = {}) {
   if (!value) return "Enter your date of birth.";
+  if (!isCalendarDate(value)) return "Enter a valid date of birth.";
   if (value > todayIso()) return "Date of birth cannot be in the future.";
   if (value < isoYearsAgo(MAX_AGE_YEARS)) return "Enter a valid date of birth.";
-  if (minAge && value > isoYearsAgo(minAge)) return `You must be at least ${minAge} years old.`;
+  if (minAge && value > isoYearsAgo(minAge)) return tooYoung ?? `You must be at least ${minAge} years old.`;
   return "";
 }
+
+// The account holder's own date of birth (D136).
+export const accountBirthDateError = (value) =>
+  birthDateError(value, { minAge: PATIENT_ACCOUNT_MIN_AGE_YEARS, tooYoung: ACCOUNT_TOO_YOUNG });
 
 // Shown in every gender select; the values are the backend's.
 export const GENDER_OPTIONS = [

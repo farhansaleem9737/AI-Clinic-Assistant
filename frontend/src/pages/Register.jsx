@@ -19,6 +19,7 @@ import { HOME_PATH } from "../routes/navigation";
 import { sendVerificationCode } from "../services/authService";
 import { getPublicDepartments } from "../services/departmentService";
 import {
+  accountBirthDateError,
   ADULT_AGE_YEARS,
   birthDateError,
   EMAIL_PATTERN,
@@ -27,10 +28,10 @@ import {
   GENDER_OPTIONS,
   isoYearsAgo,
   MAX_AGE_YEARS,
+  PATIENT_ACCOUNT_MIN_AGE_YEARS,
   PASSWORD_MAX,
   PASSWORD_MIN,
   splitFullName,
-  todayIso,
 } from "../utils/validation";
 
 const EMPTY = {
@@ -58,7 +59,8 @@ function validate(form, professional) {
   else if (name.length > FULL_NAME_MAX) errors.fullName = `Use at most ${FULL_NAME_MAX} characters.`;
 
   // Doctors must be adults; patients of any age can have an account.
-  const dobError = birthDateError(form.dateOfBirth, { minAge: form.accountType === "doctor" ? ADULT_AGE_YEARS : 0 });
+  const dobError =
+    form.accountType === "doctor" ? birthDateError(form.dateOfBirth, { minAge: ADULT_AGE_YEARS }) : accountBirthDateError(form.dateOfBirth);
   if (dobError) errors.dateOfBirth = dobError;
   if (!form.gender) errors.gender = "Select your gender.";
 
@@ -474,15 +476,17 @@ export default function Register() {
               type="date"
               autoComplete="bday"
               min={isoYearsAgo(MAX_AGE_YEARS)}
-              max={isDoctor ? isoYearsAgo(ADULT_AGE_YEARS) : todayIso()}
+              max={isoYearsAgo(isDoctor ? ADULT_AGE_YEARS : PATIENT_ACCOUNT_MIN_AGE_YEARS)}
               {...bind("dateOfBirth")}
               {...errorProps("register-dob", errors.dateOfBirth)}
-              aria-describedby={errors.dateOfBirth ? "register-dob-error" : isDoctor ? "register-dob-hint" : undefined}
+              aria-describedby={errors.dateOfBirth ? "register-dob-error" : "register-dob-hint"}
             />
           </div>
-          {isDoctor && !errors.dateOfBirth && (
+          {!errors.dateOfBirth && (
             <p id="register-dob-hint" className="field-hint">
-              Doctors must be at least {ADULT_AGE_YEARS} years old.
+              {isDoctor
+                ? `Doctors must be at least ${ADULT_AGE_YEARS} years old.`
+                : `You must be at least ${PATIENT_ACCOUNT_MIN_AGE_YEARS} years old. The clinic registers children's records at reception.`}
             </p>
           )}
         </FormField>

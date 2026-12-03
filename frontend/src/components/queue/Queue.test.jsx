@@ -170,8 +170,8 @@ describe("SchedulingPolicyCard", () => {
     const onSaved = vi.fn();
     renderCard({ canEdit: true, onSaved });
     expect(await screen.findByText(/still use your weekly hours' 60-minute slots/)).toBeInTheDocument();
-    const duration = screen.getByLabelText("Appointment Duration");
-    expect([...duration.options].map((o) => o.textContent)).toEqual(["15 minutes", "20 minutes", "30 minutes"]);
+    const duration = screen.getByLabelText("Consultation Duration");
+    expect([...duration.options].map((o) => o.textContent)).toEqual(["15 minutes", "20 minutes — Default", "30 minutes"]);
     expect(await screen.findByText("32")).toBeInTheDocument(); // 9-5 in 15-minute appointments
 
     await userEvent.selectOptions(duration, "20");
@@ -195,7 +195,7 @@ describe("SchedulingPolicyCard", () => {
       .mockRejectedValueOnce({ response: { status: 409, data: { error: { code: "SCHEDULE_CONFLICTS", message: "1 upcoming", details: { count: 1, appointments: stranded } } } } })
       .mockResolvedValueOnce({ data: { ...POLICY, consultation_minutes: 20 } });
     renderCard({ canEdit: true, onSaved: vi.fn() });
-    await userEvent.selectOptions(await screen.findByLabelText("Appointment Duration"), "20");
+    await userEvent.selectOptions(await screen.findByLabelText("Consultation Duration"), "20");
     expect(await screen.findByText(/1 upcoming appointment do not match this length/)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
@@ -212,14 +212,14 @@ describe("SchedulingPolicyCard", () => {
     previewSchedulingPolicy.mockResolvedValue(preview(15));
     renderCard({ canEdit: false });
     expect(await screen.findByText("Only the doctor or an administrator can change these settings.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Appointment Duration")).toBeDisabled();
+    expect(screen.getByLabelText("Consultation Duration")).toBeDisabled();
   });
 
   it("a length saved before D120 stays selectable as the current one", async () => {
     getSchedulingPolicy.mockResolvedValue({ data: { ...POLICY, consultation_minutes: 45 } });
     previewSchedulingPolicy.mockResolvedValue(preview(15));
     renderCard({ canEdit: true });
-    const duration = await screen.findByLabelText("Appointment Duration");
+    const duration = await screen.findByLabelText("Consultation Duration");
     expect(duration).toHaveValue("45");
     expect([...duration.options].map((o) => o.textContent)).toContain("45 minutes (current)");
   });

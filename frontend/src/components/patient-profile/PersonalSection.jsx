@@ -11,7 +11,14 @@ import { removeMyPatientPhoto, updateMyDetails, uploadMyPatientPhoto } from "../
 import { shortDate } from "../../utils/medical";
 import { patientFullName } from "../../utils/patient";
 import { BLOOD_GROUPS, MARITAL_STATUSES, personalErrors } from "../../utils/profileForms";
-import { GENDER_OPTIONS, errorProps, splitFullName, todayIso } from "../../utils/validation";
+import {
+  GENDER_OPTIONS,
+  PATIENT_ACCOUNT_MIN_AGE_YEARS,
+  accountBirthDateError,
+  errorProps,
+  isoYearsAgo,
+  splitFullName,
+} from "../../utils/validation";
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
@@ -147,6 +154,12 @@ export default function PersonalSection({ profile, status, memberSince, onSaved,
   const dirty = Object.keys(pending).length > 0 || (form.national_id_editing && Boolean(form.national_id.trim()));
   useUnsavedChanges(dirty);
   const set = (field) => (e) => setForm({ ...form, [field]: e.target.value });
+  // The date of birth is checked as it is typed or picked, only once changed
+  // (D136): a date saved earlier never blocks saving other details. A saved date
+  // that cannot be right (e.g. the sign-up day) is pointed out for correction.
+  const dobChanged = form.date_of_birth !== (profile.date_of_birth ?? "");
+  const dobError = dobChanged ? accountBirthDateError(form.date_of_birth) : "";
+  const savedDobProblem = profile.date_of_birth ? Boolean(accountBirthDateError(profile.date_of_birth)) : true;
 
   const cancel = () => {
     setForm(initial);
@@ -157,6 +170,7 @@ export default function PersonalSection({ profile, status, memberSince, onSaved,
     e.preventDefault();
     if (busy || !dirty) return;
     const found = personalErrors(form);
+    if (!dobChanged) delete found.date_of_birth;
     setErrors(found);
     if (Object.keys(found).length) return;
     setBusy(true);
@@ -183,8 +197,20 @@ export default function PersonalSection({ profile, status, memberSince, onSaved,
           <FormField id="pp-full-name" label="Full Name *" error={errors.full_name}>
             <input id="pp-full-name" value={form.full_name} maxLength={100} autoComplete="name" onChange={set("full_name")} {...errorProps("pp-full-name", errors.full_name)} />
           </FormField>
-          <FormField id="pp-dob" label="Date of Birth *" error={errors.date_of_birth}>
-            <input id="pp-dob" type="date" value={form.date_of_birth} max={todayIso()} onChange={set("date_of_birth")} {...errorProps("pp-dob", errors.date_of_birth)} />
+          <FormField id="pp-dob" label="Date of Birth *" error={dobError || errors.date_of_birth}>
+            <input
+              id="pp-dob"
+              type="date"
+              value={form.date_of_birth}
+              max={isoYearsAgo(PATIENT_ACCOUNT_MIN_AGE_YEARS)}
+              onChange={set("date_of_birth")}
+              {...errorProps("pp-dob", dobError || errors.date_of_birth)}
+            />
+            {savedDobProblem && !dobChanged && (
+              <p className="field-hint" role="note">
+                Your saved date of birth looks incorrect. Please enter your real date of birth and save.
+              </p>
+            )}
           </FormField>
           <fieldset className="pp-gender">
             <legend>Gender *</legend>
@@ -258,7 +284,7 @@ export default function PersonalSection({ profile, status, memberSince, onSaved,
           <button type="button" className="secondary" onClick={cancel} disabled={busy || !dirty}>
             Cancel
           </button>
-          <button type="submit" disabled={busy || !dirty} aria-busy={busy}>
+          <button type="submit" disabled={busy || !dirty || Boolean(dobError)} aria-busy={busy}>
             <Check size={17} aria-hidden="true" /> {busy ? "Saving…" : "Save Changes"}
           </button>
         </div>

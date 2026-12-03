@@ -2,6 +2,7 @@ import { CalendarDays, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/useAuth";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { getErrorMessage } from "../../services/api";
 import { globalSearch } from "../../services/workspaceService";
 import { STATUS_LABELS } from "../../utils/appointments";
@@ -76,6 +77,10 @@ export default function GlobalSearch() {
   const location = useLocation();
   const { can } = useAuth();
   const scope = searchScope(can);
+  // The header gives the box little room on a phone: shorter wording there (D86 header).
+  const compact = useMediaQuery("(max-width: 760px)");
+  const tiny = useMediaQuery("(max-width: 360px)");
+  const placeholder = tiny ? "Search..." : compact ? scope.shortPlaceholder : scope.placeholder;
   const listId = useId();
   const hintId = useId();
   const box = useRef(null);
@@ -165,7 +170,7 @@ export default function GlobalSearch() {
         aria-controls={listId}
         aria-autocomplete="list"
         aria-activedescendant={active >= 0 && options[active] ? `${listId}-${active}` : undefined}
-        placeholder={scope.placeholder}
+        placeholder={placeholder}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);

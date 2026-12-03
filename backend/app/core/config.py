@@ -140,14 +140,22 @@ class Settings(BaseSettings):
     # IANA name. Default for new departments and for interpreting calendar
     # dates in API filters ("appointments on 2026-10-01").
     clinic_timezone: str = "UTC"
+    # Youngest age at which someone may hold their own patient account
+    # (self-registration, Google sign-up, editing their own date of birth).
+    # Staff-registered patient records (infants, children) are not limited.
+    patient_account_min_age_years: int = 18
 
     # Appointment booking policy.
     booking_min_lead_minutes: int = 60
     booking_max_advance_days: int = 90
     patient_cancellation_cutoff_minutes: int = 120
     no_show_grace_minutes: int = 15
-    # Length of slots opened by an "extra availability" schedule exception.
-    default_slot_minutes: int = 30
+    # Appointment length wherever nothing more specific is saved: new weekly
+    # hours, an "extra availability" exception, a doctor with no policy yet.
+    default_slot_minutes: int = 20
+    # A patient's own requested time awaiting the doctor's approval holds that
+    # time for at most this long; then it lapses and the time is free again.
+    custom_time_request_ttl_hours: int = 24
     # How far ahead the directory looks when labelling a doctor Available / Busy / Unavailable.
     availability_status_days: int = 7
 

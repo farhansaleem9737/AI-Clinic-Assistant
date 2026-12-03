@@ -23,20 +23,34 @@ def _years_before(day: date, years: int) -> date:
         return day.replace(year=day.year - years, day=28)
 
 
-def check_birth_date(value: date, *, min_age: int = 0) -> date:
-    """Not in the future, not more than 120 years ago, and at least ``min_age`` years ago."""
-    today = datetime.now(ZoneInfo(settings.clinic_timezone)).date()
+def check_birth_date(value: date, *, min_age: int = 0, too_young: str | None = None, today: date | None = None) -> date:
+    """Not in the future, not more than 120 years ago, and at least ``min_age``
+    full years ago, by the whole date (year, month and day) in the clinic's
+    timezone: someone born on 29 February turns a year older on 1 March in
+    other years. A date-only value: no time or timezone is ever stored."""
+    today = today or datetime.now(ZoneInfo(settings.clinic_timezone)).date()
     if value > today:
         raise ValueError("Date of birth cannot be in the future")
     if value < _years_before(today, MAX_AGE_YEARS):
         raise ValueError("Date of birth is not plausible")
     if value > _years_before(today, min_age):
-        raise ValueError(f"Must be at least {min_age} years old")
+        raise ValueError(too_young or f"Must be at least {min_age} years old")
     return value
 
 
 def adult_birth_date(value: date) -> date:
     return check_birth_date(value, min_age=ADULT_AGE_YEARS)
+
+
+def account_holder_birth_date(value: date, *, today: date | None = None) -> date:
+    """Someone managing their own patient account (D136): at least
+    PATIENT_ACCOUNT_MIN_AGE_YEARS old (18 by default). Never applied to
+    patient records the clinic's staff register (children, infants)."""
+    years = settings.patient_account_min_age_years
+    return check_birth_date(
+        value, min_age=years, too_young=f"You must be at least {years} years old to manage your own patient account",
+        today=today,
+    )
 
 
 def _lowercase(value: str) -> str:

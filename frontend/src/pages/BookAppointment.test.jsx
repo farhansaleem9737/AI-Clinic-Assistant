@@ -1,9 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../context/useAuth";
-import { bookAppointment, getNextAvailable } from "../services/appointmentService";
+import { bookAppointment, checkTime, getNextAvailable } from "../services/appointmentService";
 import { getPublicDepartments } from "../services/departmentService";
 import { getPublicAvailability, getPublicDoctor, getPublicDoctors, getPublicSpecializations } from "../services/doctorService";
 import { getPatient, listPatients } from "../services/patientService";
@@ -791,5 +791,116 @@ describe("booking card markup", () => {
     const card = (await screen.findByRole("radio", { name: /Sarah Khan/ })).closest("label");
     expect(within(card).queryByRole("img")).not.toBeInTheDocument(); // decorative illustration, no stock photo
     expect(card.querySelector('[data-avatar="doctor"]')).not.toBeNull();
+  });
+});
+
+describe("mobile action bar (D135)", () => {
+  it("keeps Back and Continue together in one pinned bar on every step, enabled as soon as a doctor is chosen", async () => {
+    const user = userEvent.setup();
+    renderBooking(patient());
+    const continueButton = await screen.findByRole("button", { name: /Continue/ });
+    const bar = continueButton.closest(".booking-action-bar");
+    expect(bar).not.toBeNull();
+    expect(within(bar).getByRole("button", { name: /Back/ })).toBeEnabled();
+    expect(continueButton).toBeDisabled();
+    expect(document.querySelectorAll(".booking-action-bar")).toHaveLength(1);
+    // Choosing any doctor enables Continue at once, with no request needed.
+    const requests = getPublicAvailability.mock.calls.length;
+    await user.click(await screen.findByRole("radio", { name: /James Lee/ }));
+    expect(continueButton).toBeEnabled();
+    expect(getPublicAvailability.mock.calls.length).toBe(requests);
+    // "Show more doctors" and every card stay before the bar, never under it.
+    expect(bar.previousElementSibling).not.toBeNull();
+    await user.click(continueButton);
+    await screen.findByRole("heading", { name: "Select Date & Time" });
+    expect(document.querySelectorAll(".booking-action-bar")).toHaveLength(1);
+  });
+});
+
+describe("request your own time (D135)", () => {
+  const TYPED = `${DAY}T10:10:00Z`; // 15:10 in Karachi
+  const checked = (extra = {}) => ({
+    data: {
+      doctor_id: "doc-1", timezone: TZ, starts_at: TYPED, ends_at: `${DAY}T10:30:00Z`, consultation_minutes: 20,
+      available: true, requires_approval: true, queue_position: 2, code: null, message: null, alternatives: [], ...extra,
+    },
+  });
+  async function toOwnTime(user) {
+    await user.click(await screen.findByRole("radio", { name: /Sarah Khan/ }));
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    await screen.findByRole("heading", { name: "Select Date & Time" });
+    await customTime(user);
+    await user.click(await screen.findByRole("radio", { name: "Request your own time" }));
+  }
+
+  it("checks a typed time with the server, shows its end, and books it as a request for the doctor", async () => {
+    const user = userEvent.setup();
+    checkTime.mockResolvedValue(checked());
+    bookAppointment.mockResolvedValue({
+      data: appointment({ starts_at: TYPED, timezone: TZ, status: "requested", booking_mode: "manual", duration_minutes: 20 }),
+    });
+    renderBooking(patient());
+    await toOwnTime(user);
+    expect(screen.getByText(/Availability will be checked against the doctor's schedule/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Preferred time"), { target: { value: "15:10" } });
+    expect(await screen.findByText(/is available\. The doctor will review your request/)).toBeInTheDocument();
+    expect(checkTime).toHaveBeenLastCalledWith("doc-1", `${DAY}T10:10:00.000Z`, null, expect.anything());
+    expect(screen.getByText(formatSlotTime(`${DAY}T10:30:00Z`, TZ), { selector: "dd" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Continue/ })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+
+    const details = await screen.findByRole("region", { name: "Appointment Details" });
+    expect(details).toHaveTextContent("Requested time");
+    expect(details).toHaveTextContent("confirmed once approved");
+    await user.click(screen.getByRole("button", { name: /Confirm Appointment/ }));
+    expect(bookAppointment).toHaveBeenCalledWith(
+      { doctor_id: "doc-1", starts_at: TYPED, reason: null, booking_mode: "manual" },
+      expect.any(String)
+    );
+    expect(await screen.findByRole("heading", { name: "Your requested time has been sent to the doctor" })).toBeInTheDocument();
+  });
+
+  it("explains a refused time and offers nearby free times", async () => {
+    const user = userEvent.setup();
+    checkTime.mockResolvedValueOnce(
+      checked({
+        available: false, ends_at: null, code: "SLOT_TAKEN", message: "A 20-minute appointment at that time would overlap another booking.",
+        alternatives: [slot(LATER)],
+      })
+    );
+    renderBooking(patient());
+    await toOwnTime(user);
+    fireEvent.change(screen.getByLabelText("Preferred time"), { target: { value: "15:10" } });
+    expect(await screen.findByText(/would overlap another booking/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Continue/ })).toBeDisabled();
+
+    checkTime.mockResolvedValue(checked({ starts_at: LATER, ends_at: `${DAY}T10:50:00Z` }));
+    await user.click(screen.getByRole("button", { name: formatSlotTime(LATER, TZ) }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Continue/ })).toBeEnabled());
+  });
+
+  it("only one way of choosing is active: switching back to the listed times drops the typed one", async () => {
+    const user = userEvent.setup();
+    checkTime.mockResolvedValue(checked());
+    renderBooking(patient());
+    await toOwnTime(user);
+    fireEvent.change(screen.getByLabelText("Preferred time"), { target: { value: "15:10" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Continue/ })).toBeEnabled());
+    await user.click(screen.getByRole("radio", { name: "Select available slot" }));
+    expect(screen.getByRole("button", { name: /Continue/ })).toBeDisabled();
+    expect(screen.queryByLabelText("Preferred time")).not.toBeInTheDocument();
+  });
+
+  it("is not offered when the doctor has turned typed times off", async () => {
+    const user = userEvent.setup();
+    getPublicAvailability.mockResolvedValue({
+      data: { ...free([slot(SLOT)]).data, custom_time_requests: "disabled" },
+    });
+    renderBooking(patient());
+    await user.click(await screen.findByRole("radio", { name: /Sarah Khan/ }));
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    await customTime(user);
+    await screen.findByRole("group", { name: /^Times on/ });
+    expect(screen.queryByRole("radio", { name: "Request your own time" })).not.toBeInTheDocument();
   });
 });
